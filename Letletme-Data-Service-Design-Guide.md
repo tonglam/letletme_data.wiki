@@ -1,5 +1,3 @@
-# Letletme Data Service Design Guide
-
 ## Introduction
 
 This document outlines the architectural design of Letletme Data Service, built using Domain-Driven Design (DDD) and Functional Programming (FP) principles. The service manages complex data flows from the FPL API, transforms and validates data, and provides reliable data access through multiple interfaces.
