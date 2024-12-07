@@ -33,6 +33,124 @@ graph TD
   - Comprehensive error handling
   - Performance monitoring
 
+**Supported HTTP Methods**:
+
+- Currently Implemented:
+  - `GET`: Read operations
+  - `POST`: Create operations
+  - `PUT`: Full update operations
+  - `PATCH`: Partial update operations
+  - `DELETE`: Delete operations
+  - `HEAD`: Metadata operations
+  - `OPTIONS`: API capabilities check
+
+#### API Usage Examples
+
+1. **Basic GET Request**:
+
+```typescript
+const client = new HTTPClient({ baseURL: 'https://api.example.com' });
+const result = await client.get<UserData>('/users/123');
+
+pipe(
+  result,
+  E.fold(
+    (error) => console.error('Failed:', error.message),
+    (data) => console.log('Success:', data),
+  ),
+);
+```
+
+2. **POST with Data**:
+
+```typescript
+const createUser = async (userData: NewUser) => {
+  const result = await client.post<UserResponse>('/users', userData, {
+    headers: { 'Content-Type': 'application/json' },
+  });
+
+  return pipe(
+    result,
+    E.map((response) => response.id),
+    E.mapLeft((error) => `Failed: ${error.message}`),
+  );
+};
+```
+
+3. **GET with Query Parameters**:
+
+```typescript
+const searchUsers = async (filters: UserFilters) => {
+  const options: RequestOptions = {
+    params: {
+      role: filters.role,
+      status: filters.status,
+      page: filters.page,
+    },
+    timeout: HTTP_CONFIG.TIMEOUT.LONG,
+  };
+
+  return await client.get<UserSearchResult>('/users/search', options);
+};
+```
+
+4. **Error Handling Example**:
+
+```typescript
+const deleteUser = async (userId: string) => {
+  const result = await client.delete<void>(`/users/${userId}`);
+
+  if (E.isLeft(result)) {
+    switch (result.left.code) {
+      case HTTP_CONFIG.ERROR.INVALID_REQUEST:
+        throw new Error('Invalid user ID');
+      case HTTP_CONFIG.ERROR.INTERNAL_ERROR:
+        throw new Error('Server error, try again later');
+      default:
+        throw new Error(result.left.message);
+    }
+  }
+
+  return true;
+};
+```
+
+5. **Complex Request with Configuration**:
+
+```typescript
+const generateReport = async (params: ReportParams) => {
+  const client = new HTTPClient({
+    baseURL: 'https://api.example.com',
+    timeout: HTTP_CONFIG.TIMEOUT.LONG,
+    retry: {
+      attempts: HTTP_CONFIG.RETRY.MAX_ATTEMPTS,
+      baseDelay: HTTP_CONFIG.RETRY.BASE_DELAY,
+      maxDelay: HTTP_CONFIG.RETRY.MAX_DELAY,
+      shouldRetry: (error) =>
+        error instanceof APIError && error.statusCode === HTTP_CONFIG.STATUS.SERVER_ERROR_MIN,
+    },
+  });
+
+  return await client.post<ReportResult>('/reports/generate', params, {
+    headers: {
+      'X-Report-Type': params.type,
+      'X-Priority': 'high',
+    },
+  });
+};
+```
+
+#### Key Features in Examples
+
+- Type-safe requests and responses
+- Functional error handling with Either
+- Custom configurations per request
+- Query parameter handling
+- Custom header management
+- Timeout settings
+- Retry strategies
+- Status code handling
+
 #### Logging System
 
 - Built on Pino logger:
