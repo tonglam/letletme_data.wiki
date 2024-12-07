@@ -4,7 +4,7 @@ The infrastructure layer is responsible for all external interactions and techni
 
 ```mermaid
 graph TB
-    subgraph Infrastructure Layer
+    subgraph InfrastructureLayer["Infrastructure Layer"]
         API[API Integration]
         DB[(Database)]
         Cache[(Cache)]
@@ -16,30 +16,97 @@ graph TB
         DB <--> Cache
     end
 
-    External[External APIs] --> API
-    Domain[Domain Layer] --> Infrastructure Layer
-    Infrastructure Layer --> Domain
+    ExternalAPI[External APIs] --> API
+    DomainLayer[Domain Layer] --> InfrastructureLayer
+    InfrastructureLayer --> DomainLayer
 ```
 
 ## Component Interaction Flow
 
 ```mermaid
 sequenceDiagram
-    participant D as Domain Layer
-    participant C as Cache
-    participant A as API Client
-    participant V as Validation
+    participant Domain as Domain Layer
+    participant Cache as Cache
+    participant API as API Client
+    participant Valid as Validation
     participant DB as Database
 
-    D->>C: Request Data
+    Domain->>Cache: Request Data
     alt Data in Cache
-        C->>D: Return Cached Data
+        Cache->>Domain: Return Cached Data
     else Cache Miss
-        C->>A: Fetch from API
-        A->>V: Validate Response
-        V->>DB: Save Valid Data
-        V->>C: Update Cache
-        C->>D: Return Data
+        Cache->>API: Fetch from API
+        API->>Valid: Validate Response
+        Valid->>DB: Save Valid Data
+        Valid->>Cache: Update Cache
+        Cache->>Domain: Return Data
+    end
+```
+
+## Data Flow Example
+
+```mermaid
+flowchart TD
+    Start[Start Request] --> CheckCache{Check Cache}
+    CheckCache -->|Cache Hit| ReturnCache[Return Cached Data]
+    CheckCache -->|Cache Miss| FetchAPI[Fetch from API]
+    FetchAPI --> APICheck{API Success?}
+    APICheck -->|No| LogError1[Log Error]
+    LogError1 --> ReturnNone1[Return None]
+    APICheck -->|Yes| ValidateData[Validate Data]
+    ValidateData --> ValidCheck{Validation Success?}
+    ValidCheck -->|No| LogError2[Log Error]
+    LogError2 --> ReturnNone2[Return None]
+    ValidCheck -->|Yes| SaveDB[Save to Database]
+    SaveDB --> UpdateCache[Update Cache]
+    UpdateCache --> ReturnData[Return Data]
+```
+
+## Error Handling Flow
+
+```mermaid
+flowchart LR
+    subgraph ErrorHandling["Error Handling"]
+        Error[Error Occurs] --> ErrorType{Error Type}
+        ErrorType -->|API Error| APIErr[Return API Error]
+        ErrorType -->|Validation Error| ValidErr[Return Validation Error]
+        ErrorType -->|Database Error| DBErr[Return DB Error]
+        ErrorType -->|Cache Error| CacheErr[Return Cache Error]
+
+        APIErr --> LogError[Log Error]
+        ValidErr --> LogError
+        DBErr --> LogError
+        CacheErr --> LogError
+
+        LogError --> ReturnLeft[Return Either.left]
+    end
+```
+
+## Testing Architecture
+
+```mermaid
+graph TB
+    subgraph TestStrategy["Testing Strategy"]
+        Unit[Unit Tests] --> Integration[Integration Tests]
+        Integration --> E2E[E2E Tests]
+
+        subgraph UnitTests["Unit Tests"]
+            CompTests[Component Tests]
+            MockTests[Mock Tests]
+            ErrorTests[Error Cases]
+        end
+
+        subgraph IntegrationTests["Integration Tests"]
+            APITests[API Integration]
+            DBTests[Database Operations]
+            CacheTests[Cache Operations]
+        end
+
+        subgraph E2ETests["E2E Tests"]
+            BusinessTests[Business Flows]
+            PerfTests[Performance Tests]
+            SecTests[Security Tests]
+        end
     end
 ```
 
@@ -69,7 +136,7 @@ src/infrastructure/
 │   ├── prisma/           # Prisma ORM integration
 │   │   ├── schema.prisma # Database schema definitions
 │   │   └── client.ts     # Prisma client configuration
-│   └── redis/            # Redis caching layer
+│   └─�� redis/            # Redis caching layer
 │       ├── client.ts     # Redis client configuration
 │       ├── events.ts     # Event caching strategies
 │       ├── teams.ts      # Team caching strategies
@@ -243,72 +310,3 @@ Key Features:
    - Input validation and sanitization
    - Regular security audits
    - Rate limiting and request throttling
-
-## Data Flow Example
-
-Here's a complete example of how data flows through the infrastructure layer:
-
-```mermaid
-flowchart TD
-    A[Start Request] --> B{Check Cache}
-    B -->|Cache Hit| C[Return Cached Data]
-    B -->|Cache Miss| D[Fetch from API]
-    D --> E{API Success?}
-    E -->|No| F[Log Error]
-    F --> G[Return None]
-    E -->|Yes| H[Validate Data]
-    H --> I{Validation Success?}
-    I -->|No| J[Log Error]
-    J --> G
-    I -->|Yes| K[Save to Database]
-    K --> L[Update Cache]
-    L --> M[Return Data]
-```
-
-## Error Handling Flow
-
-```mermaid
-flowchart LR
-    subgraph Error Handling
-        E[Error Occurs] --> T{Error Type}
-        T -->|API Error| A[Return API Error]
-        T -->|Validation Error| V[Return Validation Error]
-        T -->|Database Error| D[Return DB Error]
-        T -->|Cache Error| C[Return Cache Error]
-
-        A --> L[Log Error]
-        V --> L
-        D --> L
-        C --> L
-
-        L --> R[Return Either.left]
-    end
-```
-
-## Testing Architecture
-
-```mermaid
-graph TB
-    subgraph Testing Strategy
-        U[Unit Tests] --> I[Integration Tests]
-        I --> E[E2E Tests]
-
-        subgraph Unit Tests
-            UT1[Component Tests]
-            UT2[Mock Tests]
-            UT3[Error Cases]
-        end
-
-        subgraph Integration Tests
-            IT1[API Integration]
-            IT2[Database Operations]
-            IT3[Cache Operations]
-        end
-
-        subgraph E2E Tests
-            ET1[Business Flows]
-            ET2[Performance Tests]
-            ET3[Security Tests]
-        end
-    end
-```
