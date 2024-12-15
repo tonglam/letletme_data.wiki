@@ -69,17 +69,16 @@ export class JobService {
 ```typescript
 // src/services/cache/CacheService.ts
 export class CacheService {
-  private writeClient: Redis;
-  private readClient: Redis;
+  private redisClient: Redis;
   private localCache: Map<string, any>;
 
   constructor() {
-    this.initializeRedisClients();
+    this.initializeRedisClient();
     this.setupCacheStrategies();
   }
 
-  private initializeRedisClients() {
-    // Setup Redis master and replica connections
+  private initializeRedisClient() {
+    // Setup Redis connection
     // Implementation details...
   }
 
@@ -141,21 +140,12 @@ export class LiveUpdateJob implements IJob {
 ```typescript
 // src/infrastructure/redis/config.ts
 export const redisConfig = {
-  master: {
-    host: process.env.REDIS_MASTER_HOST,
-    port: parseInt(process.env.REDIS_MASTER_PORT),
-    password: process.env.REDIS_PASSWORD,
-    db: 0,
-    maxRetriesPerRequest: 3,
-    retryStrategy: (times: number) => Math.min(times * 50, 2000),
-  },
-  replica: {
-    host: process.env.REDIS_REPLICA_HOST,
-    port: parseInt(process.env.REDIS_REPLICA_PORT),
-    password: process.env.REDIS_PASSWORD,
-    db: 0,
-    readOnly: true,
-  },
+  host: process.env.REDIS_HOST,
+  port: parseInt(process.env.REDIS_PORT),
+  password: process.env.REDIS_PASSWORD,
+  db: 0,
+  maxRetriesPerRequest: 3,
+  retryStrategy: (times: number) => Math.min(times * 50, 2000),
 };
 ```
 
@@ -269,86 +259,7 @@ describe('JobService Integration', () => {
 });
 ```
 
-## 7. Deployment Guide
-
-### A. Environment Setup
-
-```bash
-# Required environment variables
-REDIS_MASTER_HOST=localhost
-REDIS_MASTER_PORT=6379
-REDIS_REPLICA_HOST=localhost
-REDIS_REPLICA_PORT=6380
-REDIS_PASSWORD=your_password
-
-POSTGRES_HOST=localhost
-POSTGRES_PORT=5432
-POSTGRES_DB=letletme
-POSTGRES_USER=your_user
-POSTGRES_PASSWORD=your_password
-
-TELEGRAM_BOT_TOKEN=your_bot_token
-TELEGRAM_CHAT_ID=your_chat_id
-```
-
-### B. Deployment Steps
-
-1. Infrastructure Setup
-
-   ```bash
-   # Setup Redis Master-Replica
-   docker-compose up -d redis-master redis-replica
-
-   # Setup PostgreSQL
-   docker-compose up -d postgres
-
-   # Setup Monitoring
-   docker-compose up -d prometheus grafana
-   ```
-
-2. Application Deployment
-
-   ```bash
-   # Build application
-   npm run build
-
-   # Start application
-   npm run start:prod
-   ```
-
-## 8. Maintenance Procedures
-
-### A. Health Checks
-
-```typescript
-// src/utils/health/HealthCheck.ts
-export class HealthCheck {
-  async checkSystem(): Promise<HealthStatus> {
-    const redisHealth = await this.checkRedis();
-    const postgresHealth = await this.checkPostgres();
-    const queueHealth = await this.checkQueues();
-
-    return {
-      redis: redisHealth,
-      postgres: postgresHealth,
-      queues: queueHealth,
-      overall: this.calculateOverallHealth(),
-    };
-  }
-}
-```
-
-### B. Backup Procedures
-
-```bash
-# Redis backup
-redis-cli -h $REDIS_MASTER_HOST -p $REDIS_MASTER_PORT --rdb backup.rdb
-
-# PostgreSQL backup
-pg_dump -h $POSTGRES_HOST -U $POSTGRES_USER -d $POSTGRES_DB > backup.sql
-```
-
-## 9. Troubleshooting Guide
+## 7. Troubleshooting Guide
 
 ### A. Common Issues
 
