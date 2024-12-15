@@ -921,518 +921,231 @@ interface HybridJobMetrics {
 
 ## Redis Caching Strategy
 
-### 1. Access Pattern Analysis
-
-Meta Jobs (Write-Heavy):
-
-- Bootstrap meta data updates
-- Player value/stats updates
-- Live match data caching
-- Event data updates
-
-Hybrid Jobs (Read-Heavy):
-
-- Tournament processing reading cached event data
-- League standings calculations
-- Selection period entry validations
-- Match day report generation
+### 1. Multi-Level Cache Architecture
 
 ```mermaid
 flowchart TD
-    subgraph Meta Jobs [Meta Jobs - Write Heavy]
-        M1[Bootstrap Updates]
-        M2[Player Updates]
-        M3[Live Match Data]
-        M4[Event Updates]
+    subgraph Application Layer
+        L1[Local Memory Cache]
     end
 
-    subgraph Hybrid Jobs [Hybrid Jobs - Read Heavy]
-        H1[Tournament Processing]
-        H2[League Standings]
-        H3[Selection Validation]
-        H4[Match Reports]
+    subgraph Redis Layer
+        R1[Write Redis Master]
+        R2[Read Redis Replica]
     end
 
-    subgraph Redis [Redis Instances]
-        R1[Write-Optimized Redis]
-        R2[Read-Optimized Redis]
+    subgraph Database Layer
+        DB[PostgreSQL]
     end
 
-    M1 --> R1
-    M2 --> R1
-    M3 --> R1
-    M4 --> R1
-
-    R2 --> H1
-    R2 --> H2
-    R2 --> H3
-    R2 --> H4
-
-    R1 -.Replication.-> R2
+    L1 -->|Cache Miss| R2
+    R2 -->|Cache Miss| R1
+    R1 -->|Cache Miss| DB
+    DB -->|Update| R1
+    R1 -->|Replicate| R2
+    R2 -->|Populate| L1
 ```
 
-### 2. Caching Strategy Flow
+### 2. Data Access Patterns
 
 ```mermaid
 sequenceDiagram
-    participant MJ as Meta Jobs
-    participant WR as Write Redis
-    participant RR as Read Redis
-    participant HJ as Hybrid Jobs
-    participant LC as Local Cache
+    participant App as Application
+    participant Local as Local Cache
+    participant Read as Read Redis
+    participant Write as Write Redis
+    participant DB as Database
 
-    Note over MJ,HJ: Write Path
-    MJ->>WR: Write Critical Data
-    WR-->>MJ: Acknowledge
-    WR->>RR: Async Replication
-
-    Note over MJ,HJ: Read Path
-    HJ->>LC: Check Local Cache
+    Note over App: Read Request Flow
+    App->>Local: Check Local Cache
     alt Cache Hit
-        LC-->>HJ: Return Data
+        Local-->>App: Return Data
     else Cache Miss
-        HJ->>RR: Batch Read
-        RR-->>HJ: Return Data
-        HJ->>LC: Update Cache
+        App->>Read: Check Read Redis
+        alt Cache Hit
+            Read-->>Local: Update Local Cache
+            Read-->>App: Return Data
+        else Cache Miss
+            App->>Write: Check Write Redis
+            alt Cache Hit
+                Write-->>Read: Update Read Cache
+                Write-->>Local: Update Local Cache
+                Write-->>App: Return Data
+            else Cache Miss
+                App->>DB: Query Database
+                DB-->>Write: Update Write Redis
+                Write-->>Read: Replicate
+                Write-->>Local: Update Local Cache
+                Write-->>App: Return Data
+            end
+        end
     end
 ```
 
-### 3. Key Design Principles
-
-#### A. Write Strategy
-
-1. Critical vs Non-Critical Data
-
-   - Critical (Live Match Data): Write-Through
-   - Non-Critical (Daily Updates): Write-Behind with batching
-
-2. Data Persistence Levels
-   ```
-   Priority 1 (Immediate): Live match data, Player values
-   Priority 2 (Batched): Statistics, Historical data
-   Priority 3 (Eventual): Analytics, Reports
-   ```
-
-#### B. Read Strategy
-
-1. Multi-Level Caching
-
-   ```
-   L1: Application Memory (Quick access, small size)
-   L2: Read Redis (Main cache, optimized for reads)
-   L3: Write Redis (Source of truth)
-   ```
-
-2. Cache Invalidation Flow
+### 3. TTL Strategy by Data Type
 
 ```mermaid
 flowchart LR
-    subgraph Write Path
-        W1[Meta Update] --> W2[Write Redis]
-        W2 --> W3[Generate Event]
+    subgraph Critical Data
+        C1[Live Match Data]
+        C2[Player Values]
+        C3[Event Status]
     end
 
-    subgraph Invalidation
-        W3 --> I1[Notify Subscribers]
-        I1 --> I2[Clear Local Cache]
-        I1 --> I3[Update Read Redis]
+    subgraph Semi-Critical Data
+        S1[League Standings]
+        S2[Tournament Stats]
+        S3[Entry Updates]
     end
 
-    subgraph Read Path
-        R1[Request] --> R2[Check Local]
-        R2 --> R3[Check Redis]
-        R3 --> R4[Return Data]
-    end
-```
-
-### 4. Data Organization
-
-#### A. Key Structure
-
-```
-meta:{type}:{id}        # Meta data
-live:{event}:{type}     # Live data
-cache:{service}:{key}   # Application cache
-temp:{job}:{id}        # Temporary data
-```
-
-#### B. TTL Strategy
-
-```
-Live Data: 5 minutes
-Meta Data: 1 hour
-Cache Data: 15 minutes
-Temporary: Job duration
-```
-
-### 5. Optimization Strategies
-
-```mermaid
-flowchart TD
-    subgraph Write Optimizations
-        W1[Batch Updates]
-        W2[Write-Behind Cache]
-        W3[Compression]
-        W4[Key Expiry]
+    subgraph Non-Critical Data
+        N1[Historical Data]
+        N2[Analytics]
+        N3[Reports]
     end
 
-    subgraph Read Optimizations
-        R1[Local Caching]
-        R2[Batch Reads]
-        R3[Pipeline Requests]
-        R4[Read Replicas]
-    end
+    C1 -->|TTL: 1min| Cache
+    C2 -->|TTL: 5min| Cache
+    C3 -->|TTL: 2min| Cache
 
-    subgraph Memory Optimizations
-        M1[Data Structure Selection]
-        M2[Selective Caching]
-        M3[TTL Management]
-        M4[Memory Limits]
-    end
+    S1 -->|TTL: 15min| Cache
+    S2 -->|TTL: 30min| Cache
+    S3 -->|TTL: 10min| Cache
+
+    N1 -->|TTL: 1hr| Cache
+    N2 -->|TTL: 2hr| Cache
+    N3 -->|TTL: 1hr| Cache
 ```
 
-### 6. Monitoring and Alerts
-
-```mermaid
-flowchart LR
-    subgraph Metrics Collection
-        M1[Cache Hit Rate]
-        M2[Write Latency]
-        M3[Memory Usage]
-        M4[Error Rates]
-    end
-
-    subgraph Alert Thresholds
-        A1[Memory > 80%]
-        A2[Latency > 100ms]
-        A3[Errors > 10%]
-        A4[Miss Rate > 20%]
-    end
-
-    M1 --> A4
-    M2 --> A2
-    M3 --> A1
-    M4 --> A3
-```
-
-### 7. Redis Configuration
-
-```typescript
-const RedisCacheConfig = {
-  writeInstance: {
-    host: process.env.REDIS_WRITE_HOST,
-    port: parseInt(process.env.REDIS_WRITE_PORT, 10),
-    db: 0,
-    maxConnections: 10,
-    commandTimeout: 3000,
-    retryStrategy: (times: number) => Math.min(times * 50, 2000),
-  },
-  readInstance: {
-    host: process.env.REDIS_READ_HOST,
-    port: parseInt(process.env.REDIS_READ_PORT, 10),
-    db: 0,
-    maxConnections: 20,
-    readOnly: true,
-    commandTimeout: 1000,
-  },
-  monitoring: {
-    slowLog: 100, // ms
-    memoryAlerts: true,
-    errorThreshold: 0.1, // 10%
-    missRateThreshold: 0.2, // 20%
-  },
-} as const;
-```
-
-## Redis Transaction Management
-
-### 1. Transaction Flow
+### 4. Write Strategies
 
 ```mermaid
 sequenceDiagram
-    participant MJ1 as Meta Job 1
-    participant MJ2 as Meta Job 2
-    participant TM as Transaction Manager
-    participant RL as Rate Limiter
-    participant R as Redis Master
-    participant RC as Redis Client Pool
+    participant Job as Job System
+    participant Write as Write Redis
+    participant Read as Read Redis
+    participant DB as Database
 
-    Note over TM: Transaction Queue Management
+    Note over Job: Critical Update
+    Job->>Write: Write-Through
+    Write->>DB: Immediate Write
+    Write->>Read: Sync Replica
 
-    par Job 1 Write Request
-        MJ1->>TM: Request Write (Priority: High)
-        TM->>RL: Check Write Rate
-    and Job 2 Write Request
-        MJ2->>TM: Request Write (Priority: Medium)
-        TM->>RL: Check Write Rate
-    end
-
-    Note over TM: Transaction Orchestration
-
-    TM->>RC: Get Client from Pool
-    RC->>R: MULTI
-
-    alt High Priority Transaction
-        R->>R: Process Job 1 Write
-        Note over R: Atomic Operation
-    else Queued Transaction
-        R->>R: Queue Job 2 Write
-        Note over R: Wait for Available Slot
-    end
-
-    RC->>R: EXEC
-    R-->>TM: Transaction Result
-    TM-->>MJ1: Write Complete
-    TM-->>MJ2: Write Complete
+    Note over Job: Non-Critical Update
+    Job->>Write: Write-Behind
+    Write-->>Job: Acknowledge
+    Write->>Write: Batch Updates
+    Write->>DB: Periodic Flush
+    Write->>Read: Async Replica
 ```
 
-### 2. Priority Levels
-
-```typescript
-interface RedisTransactionPriority {
-  CRITICAL: {
-    level: 1;
-    maxWaitTime: 500; // ms
-    retryAttempts: 3;
-    // Live match data, player values
-    operations: ['EVENT_LIVE_UPDATE', 'PLAYER_VALUE_UPDATE'];
-  };
-  HIGH: {
-    level: 2;
-    maxWaitTime: 1000; // ms
-    retryAttempts: 2;
-    // Bootstrap updates, event data
-    operations: ['BOOTSTRAP_UPDATE', 'EVENT_DATA_UPDATE'];
-  };
-  MEDIUM: {
-    level: 3;
-    maxWaitTime: 2000; // ms
-    retryAttempts: 1;
-    // Stats updates, historical data
-    operations: ['STATS_UPDATE', 'HISTORICAL_DATA'];
-  };
-  LOW: {
-    level: 4;
-    maxWaitTime: 5000; // ms
-    retryAttempts: 0;
-    // Analytics, reports
-    operations: ['ANALYTICS_UPDATE', 'REPORT_GENERATION'];
-  };
-}
-```
-
-### 3. Queue Management
+### 5. Cache Invalidation Flow
 
 ```mermaid
 flowchart TD
-    subgraph Queue Management
-        Q1[Critical Queue]
-        Q2[High Priority Queue]
-        Q3[Medium Priority Queue]
-        Q4[Low Priority Queue]
+    subgraph Trigger Events
+        T1[Data Update]
+        T2[TTL Expiry]
+        T3[Manual Purge]
     end
 
-    subgraph Transaction Processing
-        T1[Transaction Manager]
-        T2[Rate Limiter]
-        T3[Client Pool]
+    subgraph Invalidation Process
+        I1[Generate Event]
+        I2[Notify Subscribers]
+        I3[Clear Local Caches]
     end
 
-    subgraph Redis Master
-        R1[Write Operations]
-        R2[Transaction Log]
-        R3[Monitoring]
+    subgraph Cache Updates
+        U1[Update Write Redis]
+        U2[Propagate to Read Redis]
+        U3[Rebuild Local Caches]
     end
 
-    Q1 --> T1
-    Q2 --> T1
-    Q3 --> T1
-    Q4 --> T1
-
-    T1 --> T2
-    T2 --> T3
-    T3 --> R1
+    T1 & T2 & T3 --> I1
+    I1 --> I2
+    I2 --> I3
+    I3 --> U1
+    U1 --> U2
+    U2 --> U3
 ```
 
-### 4. Write Operation Control
+### 6. Key Design Patterns
 
-```typescript
-interface WriteOperationControl {
-  // Transaction batching
-  batchStrategy: {
-    maxBatchSize: 100;
-    maxWaitTime: 50; // ms
-    priorityPreserving: true;
-  };
+#### A. Meta Data Keys
 
-  // Rate limiting
-  writeRateLimit: {
-    windowMs: 1000;
-    maxWrites: 1000;
-    overloadStrategy: 'QUEUE' | 'REJECT' | 'DOWNGRADE';
-  };
-
-  // Client pool management
-  clientPool: {
-    minSize: 5;
-    maxSize: 20;
-    idleTimeout: 30000; // ms
-  };
-}
+```
+meta:team:{teamId}           # Team information
+meta:player:{playerId}       # Player details
+meta:event:{eventId}         # Event data
 ```
 
-### 5. Conflict Resolution
+#### B. Live Data Keys
 
-```typescript
-interface ConflictResolution {
-  // Lock management
-  lockStrategy: {
-    keyPrefix: 'lock:';
-    timeout: 1000; // ms
-    retryDelay: 100; // ms
-  };
-
-  // Deadlock prevention
-  deadlockPrevention: {
-    maxLockTime: 2000; // ms
-    detectionInterval: 500; // ms
-    resolution: 'FORCE_UNLOCK' | 'ROLLBACK';
-  };
-
-  // Version control
-  versionControl: {
-    enabled: true;
-    strategy: 'OPTIMISTIC' | 'PESSIMISTIC';
-    conflictResolution: 'LAST_WRITE_WINS' | 'MERGE';
-  };
-}
+```
+live:match:{matchId}         # Live match data
+live:scores:{eventId}        # Live scores
+live:stats:{playerId}        # Player statistics
 ```
 
-### 6. Monitoring and Recovery
+#### C. Tournament Data Keys
 
-```typescript
-interface TransactionMonitoring {
-  metrics: {
-    queueLength: number;
-    processingTime: number;
-    conflictRate: number;
-    rollbackRate: number;
-  };
-
-  alerts: {
-    queueThreshold: 1000;
-    latencyThreshold: 500; // ms
-    errorRateThreshold: 0.1; // 10%
-  };
-
-  recovery: {
-    autoRecover: boolean;
-    maxRetries: 3;
-    backoffStrategy: 'LINEAR' | 'EXPONENTIAL';
-  };
-}
+```
+tournament:{id}:standings    # Tournament standings
+tournament:{id}:entries      # Tournament entries
+tournament:{id}:results      # Tournament results
 ```
 
-### 7. Implementation Guidelines
+### 7. Cache Warming Strategy
 
-```typescript
-interface TransactionImplementation {
-  // Pre-write checks
-  preWrite: {
-    validateData: boolean;
-    checkLocks: boolean;
-    verifyCapacity: boolean;
-  };
+```mermaid
+sequenceDiagram
+    participant Job as Cache Warmer
+    participant DB as Database
+    participant Write as Write Redis
+    participant Read as Read Redis
 
-  // Write execution
-  execution: {
-    useMulti: boolean;
-    maxKeyCount: 10;
-    timeout: 1000; // ms
-  };
+    Note over Job: System Startup
+    Job->>DB: Fetch Critical Data
+    DB-->>Job: Return Data
+    Job->>Write: Populate Write Cache
+    Write->>Read: Sync to Read Cache
 
-  // Post-write actions
-  postWrite: {
-    validateResult: boolean;
-    updateMetrics: boolean;
-    cleanupLocks: boolean;
-  };
-}
+    Note over Job: Pre-Match Period
+    Job->>DB: Fetch Match Data
+    DB-->>Job: Return Data
+    Job->>Write: Warm Match Caches
+    Write->>Read: Sync to Read Cache
 ```
 
-### 8. Best Practices
+### 8. Implementation Guidelines
 
-#### A. Transaction Isolation
+#### A. Cache Access Patterns
 
-- Use Redis MULTI/EXEC for atomic operations
-- Implement key-based locking for critical sections
-- Use version control for conflict detection
+- Use local cache for highest frequency reads
+- Implement read-through caching for Redis misses
+- Apply write-behind for non-critical updates
+- Ensure atomic operations for critical updates
 
-#### B. Priority Management
+#### B. Data Consistency
 
-- Maintain separate queues for different priority levels
-- Implement priority inheritance to prevent starvation
-- Allow priority escalation for long-waiting transactions
+- Maintain TTL based on data criticality
+- Implement versioning for cached objects
+- Use cache invalidation events
+- Handle partial cache updates
 
-#### C. Resource Management
+#### C. Performance Optimization
 
-- Use connection pooling to manage Redis clients
-- Implement rate limiting per job type
-- Monitor and adjust resource allocation dynamically
+- Batch similar cache operations
+- Use pipelining for multiple operations
+- Implement compression for large objects
+- Monitor cache hit rates
 
 #### D. Error Handling
 
-- Implement automatic retry with exponential backoff
-- Provide fallback mechanisms for failed transactions
-- Maintain transaction logs for recovery
-
-#### E. Performance Optimization
-
-- Batch similar operations when possible
-- Use pipelining for non-transactional operations
-- Implement read-through caching for frequently accessed data
-
-### 9. Configuration Example
-
-```typescript
-const RedisTransactionConfig = {
-  priority: {
-    levels: ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'],
-    escalation: {
-      enabled: true,
-      threshold: 5000, // ms
-      maxLevel: 'HIGH',
-    },
-  },
-  queues: {
-    maxSize: 10000,
-    processingRate: 1000, // ops/sec
-    monitoringInterval: 1000, // ms
-  },
-  locks: {
-    strategy: 'OPTIMISTIC',
-    timeout: 1000,
-    retryAttempts: 3,
-  },
-  monitoring: {
-    enabled: true,
-    metrics: ['latency', 'throughput', 'errors'],
-    alertThresholds: {
-      queueSize: 5000,
-      latency: 500, // ms
-      errorRate: 0.05, // 5%
-    },
-  },
-  recovery: {
-    autoRecover: true,
-    backoff: {
-      initial: 100,
-      multiplier: 2,
-      maxDelay: 2000,
-    },
-  },
-} as const;
-```
+- Define fallback strategies
+- Implement circuit breakers
+- Handle cache unavailability
+- Monitor error rates
 
 ## Concurrency Strategy for External API Calls
 
@@ -2220,3 +1933,232 @@ Would you like me to:
 2. Elaborate on the alert handling mechanisms?
 3. Add more examples of Telegram alert templates?
 4. Include additional dashboard components?
+
+## Implementation Guidelines
+
+### 1. Project Structure
+
+```mermaid
+flowchart TD
+    subgraph Core Components
+        C1[Job Definitions]
+        C2[Queue Management]
+        C3[Worker Management]
+        C4[Cache Management]
+    end
+
+    subgraph Service Layer
+        S1[Job Service]
+        S2[Cache Service]
+        S3[Monitor Service]
+        S4[Alert Service]
+    end
+
+    subgraph Infrastructure
+        I1[Redis Master/Replica]
+        I2[PostgreSQL]
+        I3[BullMQ]
+        I4[Time Series DB]
+    end
+
+    C1 --> S1
+    C2 --> S1
+    C3 --> S1
+    C4 --> S2
+
+    S1 --> I1 & I2 & I3
+    S2 --> I1
+    S3 --> I4
+    S4 --> External[External Services]
+```
+
+### 2. Implementation Phases
+
+```mermaid
+gantt
+    title Implementation Roadmap
+    dateFormat  YYYY-MM-DD
+    section Phase 1
+    Core Infrastructure Setup :2024-01-01, 14d
+    Basic Job System       :10d
+    Redis Configuration   :7d
+    section Phase 2
+    Job Categories Implementation :2024-01-15, 21d
+    Meta Jobs            :7d
+    Event Jobs          :7d
+    Tournament Jobs     :7d
+    section Phase 3
+    Monitoring System    :2024-02-05, 14d
+    Alert Integration   :7d
+    Dashboard Setup     :7d
+    section Phase 4
+    Testing & Optimization :2024-02-19, 14d
+    Load Testing       :7d
+    Performance Tuning :7d
+```
+
+### 3. Development Checklist
+
+#### A. Infrastructure Setup
+
+- [ ] Configure Redis Master-Replica
+- [ ] Set up PostgreSQL with proper indexes
+- [ ] Configure BullMQ queues
+- [ ] Set up monitoring infrastructure
+
+#### B. Core Components
+
+- [ ] Implement job definitions
+- [ ] Set up queue management
+- [ ] Configure worker pools
+- [ ] Implement cache management
+
+#### C. Service Layer
+
+- [ ] Develop job service
+- [ ] Implement cache service
+- [ ] Create monitoring service
+- [ ] Set up alert service
+
+#### D. Testing & Validation
+
+- [ ] Unit tests for core components
+- [ ] Integration tests for services
+- [ ] Load testing for job system
+- [ ] End-to-end system testing
+
+### 4. Key Considerations
+
+```mermaid
+mindmap
+    root((Implementation))
+        Scalability
+            Worker Pool Sizing
+            Queue Management
+            Cache Distribution
+        Reliability
+            Error Handling
+            Retry Strategies
+            Data Consistency
+        Monitoring
+            Metrics Collection
+            Alert Management
+            Performance Tracking
+        Maintenance
+            Backup Strategy
+            Update Procedures
+            Health Checks
+```
+
+### 5. Technical Requirements
+
+#### A. Infrastructure
+
+```typescript
+interface InfrastructureRequirements {
+  redis: {
+    version: '>=6.2.0';
+    replication: true;
+    persistence: 'RDB and AOF';
+    memory: '>=8GB';
+  };
+  postgresql: {
+    version: '>=14.0';
+    extensions: ['pg_notify', 'timescaledb'];
+    replication: 'optional';
+  };
+  nodejs: {
+    version: '>=18.0.0';
+    memory: '>=4GB';
+    clustering: true;
+  };
+}
+```
+
+#### B. Dependencies
+
+```typescript
+interface CoreDependencies {
+  bullmq: '^3.x.x';
+  ioredis: '^5.x.x';
+  pg: '^8.x.x';
+  typescript: '^4.x.x';
+  monitoring: {
+    prometheus: '^1.x.x';
+    grafana: 'latest';
+  };
+}
+```
+
+### 6. Deployment Strategy
+
+```mermaid
+flowchart LR
+    subgraph Development
+        D1[Local Dev]
+        D2[Testing]
+        D3[Staging]
+    end
+
+    subgraph Production
+        P1[Blue Deploy]
+        P2[Green Deploy]
+        P3[Monitoring]
+    end
+
+    D1 --> D2
+    D2 --> D3
+    D3 --> P1
+    D3 --> P2
+    P1 & P2 --> P3
+```
+
+### 7. Performance Benchmarks
+
+#### A. Job Processing
+
+- Meta Jobs: < 5s processing time
+- Live Updates: < 2s latency
+- Batch Jobs: Process 1000 records/minute
+
+#### B. Cache Performance
+
+- Read Operations: < 10ms
+- Write Operations: < 50ms
+- Cache Hit Rate: > 90%
+
+#### C. System Metrics
+
+- CPU Usage: < 70%
+- Memory Usage: < 80%
+- Error Rate: < 1%
+
+### 8. Maintenance Procedures
+
+#### A. Regular Maintenance
+
+- Daily health checks
+- Weekly performance review
+- Monthly system optimization
+
+#### B. Emergency Procedures
+
+- System recovery steps
+- Data consistency checks
+- Alert escalation paths
+
+### 9. Documentation Requirements
+
+#### A. Technical Documentation
+
+- System architecture
+- API documentation
+- Configuration guide
+- Troubleshooting guide
+
+#### B. Operational Documentation
+
+- Monitoring guide
+- Alert handling procedures
+- Maintenance procedures
+- Emergency response plan
