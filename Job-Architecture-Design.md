@@ -4,254 +4,99 @@ This document outlines the job architecture for the Letletme Data Service, focus
 
 ## Job Categories
 
-### 1. Meta Data Jobs (FPL API Integration)
+### 1. Meta Jobs (Source of Truth)
 
-These jobs maintain the source of truth by fetching and updating data from the FPL API.
+These jobs maintain the fundamental data that rarely changes and serves as the source of truth for the system.
 
-#### A. Bootstrap Meta Data
+```mermaid
+flowchart TD
+    subgraph Meta Jobs
+        M1[Bootstrap Meta]
+        M2[Teams Data]
+        M3[Phases Data]
+        M4[Basic Event Structure]
+    end
 
-Handles base meta data that forms the foundation of the system.
+    subgraph Characteristics
+        C1[Low Frequency]
+        C2[High Consistency]
+        C3[No Dependencies]
+        C4[Data Validation]
+    end
+
+    M1 --> C1
+    M1 --> C2
+    M2 & M3 & M4 --> C3
+    M1 & M2 & M3 & M4 --> C4
+```
+
+#### A. Job Definitions
 
 ```typescript
-interface BootstrapMetaJobs {
+interface MetaJobs {
   BOOTSTRAP_META: {
     type: 'SCHEDULED';
-    schedule: '@daily'; // Once a day check for changes
+    schedule: '@daily';
     data: ['teams', 'phases', 'events'];
     priority: 'high';
-    // Run sequentially to maintain consistency
     sequence: ['phases', 'teams', 'events'];
     validation: true;
   };
+  TEAMS_UPDATE: {
+    type: 'SCHEDULED';
+    schedule: '@daily';
+    priority: 'medium';
+    validation: true;
+  };
+  PHASES_UPDATE: {
+    type: 'SCHEDULED';
+    schedule: '@daily';
+    priority: 'medium';
+    validation: true;
+  };
 }
 ```
 
-Characteristics:
+#### B. Characteristics
 
 - Daily scheduled check for changes
-- Sequential processing to maintain consistency
-- Data validation and consistency checks
+- Strong data validation
+- No external dependencies
 - Cache invalidation on changes
 
-#### B. Live Update Jobs
+### 2. Time-Based Jobs
 
-Handles frequent updates during live game periods.
+Jobs that are tied to specific time windows and require precise timing execution.
+
+```mermaid
+flowchart TD
+    subgraph Time Windows
+        T1[Early Morning<br/>6AM-10AM]
+        T2[Match Time<br/>Live Updates]
+        T3[Selection Period<br/>Pre-Deadline]
+        T4[Post-Match<br/>Processing]
+    end
+
+    subgraph Jobs
+        J1[Event Live Updates]
+        J2[Player Stats Updates]
+        J3[Selection Processing]
+        J4[Results Processing]
+    end
+
+    T1 --> J2
+    T2 --> J1
+    T3 --> J3
+    T4 --> J4
+```
+
+#### A. Live Update Jobs
 
 ```typescript
 interface LiveUpdateJobs {
-  EVENT_UPDATE: {
-    type: 'SCHEDULED';
-    schedule: '*/5 * * * *'; // Every 5 minutes
-    dependencies: ['BOOTSTRAP_META'];
-    priority: 'high';
-    validation: true;
-  };
   EVENT_LIVE_UPDATE: {
-    type: 'SCHEDULED';
-    schedule: '*/2 * * * *'; // Every 2 minutes during live
-    dependencies: ['EVENT_UPDATE'];
-    priority: 'high';
-    validation: true;
-  };
-}
-```
-
-Characteristics:
-
-- High-frequency updates during live periods
-- Dependency-based execution
-- Real-time data validation
-- Cache management
-
-#### C. Caching Strategy
-
-```typescript
-const MetaDataConfig = {
-  bootstrap: {
-    schedule: '@daily',
-    retryAttempts: 3,
-    timeout: 30000,
-    validation: true,
-  },
-  caching: {
-    teams: { ttl: 86400 }, // 24 hours
-    phases: { ttl: 86400 }, // 24 hours
-    events: { ttl: 3600 }, // 1 hour
-  },
-  monitoring: {
-    alertOnChange: true,
-    trackHistory: true,
-  },
-} as const;
-```
-
-### 2. Event Processing (Hybrid Approach)
-
-Event processing is handled through a combination of DB triggers, views, and BullMQ jobs based on resource intensity and timing requirements.
-
-#### A. Database Views (Reporting Data)
-
-```sql
--- Example: League Event Statistics View
-CREATE VIEW league_event_stats_view AS
-SELECT
-    l.league_id,
-    e.event_id,
-    COUNT(DISTINCT p.entry_id) as total_entries,
-    AVG(p.points) as average_points,
-    MAX(p.points) as highest_points,
-    MIN(p.points) as lowest_points
-FROM leagues l
-JOIN league_entries le ON l.id = le.league_id
-JOIN event_entry_stats p ON le.entry_id = p.entry_id
-JOIN events e ON p.event_id = e.id
-GROUP BY l.league_id, e.event_id;
-
--- Example: Materialized View for Heavy Computations
-CREATE MATERIALIZED VIEW league_historical_stats AS
-SELECT
-    l.league_id,
-    e.event_id,
-    -- Complex statistical calculations
-    -- Historical trends
-    -- Performance metrics
-FROM leagues l
-JOIN league_entries le ON l.id = le.league_id
--- ... other joins
-GROUP BY l.league_id, e.event_id
-WITH DATA;
-```
-
-Use Cases:
-
-- League statistics reports
-- Tournament standings
-- Historical performance analysis
-- Cross-table aggregations
-
-Characteristics:
-
-- Real-time data access
-- No additional storage (for simple views)
-- Automatic updates
-- Complex query optimization
-
-#### B. DB Trigger Events (Light-weight, Immediate)
-
-```sql
--- Example DB Trigger for immediate notifications
-CREATE FUNCTION notify_event_update() RETURNS TRIGGER AS $$
-BEGIN
-    -- Only notify for critical changes
-    IF NEW.status != OLD.status OR NEW.is_live != OLD.is_live THEN
-        PERFORM pg_notify(
-            'event_updates',
-            json_build_object(
-                'event_id', NEW.id,
-                'type', 'event_update',
-                'priority', CASE WHEN NEW.is_live THEN 'high' ELSE 'normal' END
-            )::text
-        );
-    END IF;
-    RETURN NEW;
-END;
-$$ LANGUAGE plpgsql;
-```
-
-Use Cases:
-
-- Status changes notifications
-- Live score notifications
-- Simple data validations
-- Event state transitions
-
-#### C. BullMQ Jobs (Resource-Intensive)
-
-```typescript
-interface ResourceIntensiveJobs {
-  MATERIALIZED_VIEW_REFRESH: {
-    trigger: 'CRON';
-    schedule: '0 */1 * * *'; // Every hour
-    views: ['league_historical_stats'];
-    priority: 'low';
-  };
-  TOURNAMENT_LIVE_SCORES: {
-    trigger: 'CRON';
-    schedule: '*/5 * * * *';
-    batchSize: 100;
-    priority: 'medium';
-  };
-  LEAGUE_EVENT_STATS: {
-    trigger: 'EVENT';
-    dependencies: ['event_live'];
-    batchSize: 50;
-    priority: 'low';
-  };
-}
-```
-
-Use Cases:
-
-- Tournament score calculations
-- League statistics processing
-- Historical data analysis
-- Batch data updates
-
-### 3. Timing-Based Jobs
-
-Jobs are categorized based on their execution timing patterns and real-world requirements.
-
-#### A. Daily Meta Data Jobs (Early Morning)
-
-```typescript
-interface DailyMetaJobs {
-  EVENT_DATA_UPDATE: {
-    schedule: '35 6 * * *'; // 6:35 AM
-    type: 'META';
-    source: 'FPL_API';
-    priority: 'high';
-  };
-  PLAYER_VALUE_UPDATE: {
-    schedule: '28-35 9 * * *'; // 9:28-9:35 AM
-    type: 'META';
-    source: 'FPL_API';
-    priority: 'high';
-    concurrent: true; // Runs in separate thread pool
-  };
-  PLAYER_STAT_UPDATE: {
-    schedule: '40 9 * * *'; // 9:40 AM
-    type: 'META';
-    dependencies: ['PLAYER_VALUE_UPDATE'];
-  };
-  ENTRY_INFO_UPDATE: {
-    schedule: '30 10 * * *'; // 10:30 AM
-    type: 'HYBRID';
-    phases: {
-      meta: ['event_data'];
-      external: {
-        type: 'BATCH';
-        source: 'FPL_API';
-        batchSize: 50;
-      };
-    };
-  };
-}
-```
-
-Characteristics:
-
-- Early morning execution
-- Sequential dependencies
-- Mix of meta and batch processing
-- Critical for daily data accuracy
-
-#### B. Match Day Jobs (Time-Window Specific)
-
-```typescript
-interface MatchDayJobs {
-  EVENT_LIVE_CACHE: {
-    schedule: '*/1 0-7,19-23 * * *'; // Every minute during specific hours
-    type: 'LIVE';
+    type: 'TIME_WINDOW';
+    schedule: '*/1 0-7,19-23 * * *'; // Every minute during match hours
     condition: 'isMatchDayTime';
     priority: 'critical';
     cache: {
@@ -259,78 +104,22 @@ interface MatchDayJobs {
       ttl: 60; // 1 minute
     };
   };
-  EVENT_LIVE_DATA: {
-    schedule: '0 */1 * * *'; // Every hour
-    type: 'LIVE';
-    condition: 'isMatchDayTime';
-    dependencies: ['EVENT_LIVE_CACHE'];
-  };
-  MATCH_DAY_REPORTS: {
-    schedule: '0 6,8,10 * * *'; // 6 AM, 8 AM, 10 AM
-    type: 'SEQUENCE';
-    condition: 'isMatchDay';
-    sequence: [
-      'EVENT_LIVE',
-      'EVENT_OVERALL_RESULT',
-      'EVENT_LIVE_SUMMARY',
-      'EVENT_LIVE_EXPLAIN',
-      'STANDINGS',
-    ];
-    rollback: true;
+  LIVE_SCORES_UPDATE: {
+    type: 'TIME_WINDOW';
+    schedule: '*/1 * * * *'; // Every minute during live matches
+    condition: 'hasLiveMatches';
+    priority: 'critical';
   };
 }
 ```
 
-Characteristics:
-
-- Time-window specific execution
-- High-frequency updates during match times
-- Sequential processing for reports
-- Conditional execution based on match status
-
-#### C. Tournament Processing Jobs (Post-Match Day)
+#### B. Selection Period Jobs
 
 ```typescript
-interface TournamentProcessingJobs {
-  POINTS_RACE_UPDATE: {
-    schedule: '20 6,8,10 * * *';
-    type: 'PROCESSING';
-    condition: 'isAfterMatchDay';
-    dependencies: ['MATCH_DAY_REPORTS'];
-    validation: true;
-  };
-  BATTLE_RACE_UPDATE: {
-    schedule: '30 6,8,10 * * *';
-    dependencies: ['POINTS_RACE_UPDATE'];
-    validation: true;
-  };
-  KNOCKOUT_UPDATE: {
-    schedule: '40 6,8,10 * * *';
-    dependencies: ['BATTLE_RACE_UPDATE'];
-    validation: true;
-  };
-  TOURNAMENT_CUP_UPDATE: {
-    schedule: '55 6,8,10 * * *';
-    dependencies: ['KNOCKOUT_UPDATE'];
-    validation: true;
-  };
-}
-```
-
-Characteristics:
-
-- Post-match day processing
-- Strong sequential dependencies
-- Data validation requirements
-- Tournament-specific logic
-
-#### D. Selection Period Jobs (Pre-Deadline)
-
-```typescript
-interface SelectionPeriodJobs {
-  LEAGUE_EVENT_PICK: {
-    schedule: '0/5 0-4,18-23 * * *'; // Every 5 mins during selection hours
-    type: 'BATCH';
+interface SelectionJobs {
+  PICKS_PROCESSING: {
+    type: 'TIME_WINDOW';
+    schedule: '*/5 0-4,18-23 * * *';
     condition: 'isSelectTime';
     priority: 'high';
     batch: {
@@ -338,214 +127,106 @@ interface SelectionPeriodJobs {
       maxConcurrent: 3;
     };
   };
-  TOURNAMENT_PICKS_TRANSFERS: {
-    schedule: '0/5 0-4,18-23 * * *';
-    type: 'BATCH';
-    condition: 'isSelectTime';
-    parallel: true;
-    batch: {
-      size: 50;
-      maxConcurrent: 5;
-    };
-  };
 }
 ```
 
-Characteristics:
+### 3. Tournament Jobs
 
-- Pre-deadline period execution
-- High-frequency batch processing
-- Parallel execution where possible
-- Time-window specific operation
-
-#### E. Condition Management
-
-```typescript
-interface JobConditions {
-  isMatchDayTime: {
-    check: () => boolean;
-    params: {
-      eventId: number;
-      timeWindows: {
-        start: string[]; // ['00:00', '19:00']
-        end: string[]; // ['07:00', '23:59']
-      };
-    };
-  };
-  isMatchDay: {
-    check: () => boolean;
-    params: {
-      eventId: number;
-      hasFixtures: boolean;
-    };
-  };
-  isSelectTime: {
-    check: () => boolean;
-    params: {
-      eventId: number;
-      deadlineTime: Date;
-      windowHours: number; // Hours before deadline
-    };
-  };
-  isAfterMatchDay: {
-    check: () => boolean;
-    params: {
-      eventId: number;
-      allFixturesComplete: boolean;
-    };
-  };
-}
-```
-
-### 4. Hybrid Jobs (Meta Data + External APIs)
-
-Jobs that combine meta data processing with external API calls require special handling to maintain efficiency and reliability.
-
-#### A. Job Structure
-
-```typescript
-interface HybridJobDefinition {
-  TOURNAMENT_EVENT_DATA: {
-    // Phase 1: Meta Data Collection
-    metaPhase: {
-      type: 'INTERNAL';
-      dependencies: ['events', 'fixtures', 'teams'];
-      priority: 'high';
-      validation: true;
-    };
-    // Phase 2: External Data Collection
-    externalPhase: {
-      type: 'EXTERNAL_API';
-      batchSize: 20; // Process 20 entries at a time
-      rateLimit: {
-        requests: 10;
-        period: '1m';
-      };
-      retryStrategy: {
-        attempts: 3;
-        backoff: 'exponential';
-      };
-    };
-    // Phase 3: Data Integration
-    integrationPhase: {
-      type: 'PROCESSING';
-      priority: 'medium';
-      consistency: true;
-    };
-  };
-}
-```
-
-#### B. Processing Flow
+Jobs specifically handling tournament logic and competition processing.
 
 ```mermaid
-sequenceDiagram
-    participant Meta as Meta Store
-    participant Queue as Job Queue
-    participant Worker as Job Worker
-    participant API as External API
-    participant DB as Database
-
-    Note over Queue: Start Hybrid Job
-
-    %% Phase 1: Meta Data
-    Worker->>Meta: Fetch Required Meta Data
-    Meta-->>Worker: Meta Data (events, fixtures)
-
-    %% Phase 2: Batch Processing
-    loop For each batch
-        Worker->>API: Fetch External Data
-        API-->>Worker: External Data
-        Worker->>Worker: Rate Limit Check
-        Note over Worker: Process Batch
+flowchart TD
+    subgraph Tournament Processing
+        T1[Points Race]
+        T2[Battle Race]
+        T3[Knockout Stage]
+        T4[Cup Updates]
     end
 
-    %% Phase 3: Integration
-    Worker->>DB: Update Tournament Data
-    DB-->>Worker: Confirmation
+    subgraph Dependencies
+        D1[Live Results]
+        D2[Entry Updates]
+        D3[League Data]
+    end
 
-    Note over Queue: Complete Job
+    D1 --> T1
+    T1 --> T2
+    T2 --> T3
+    T3 --> T4
 ```
 
-#### C. Configuration
+#### A. Tournament Update Jobs
 
 ```typescript
-const HybridJobConfig = {
-  tournamentEventData: {
-    // Meta data phase configuration
-    metaData: {
-      required: ['events', 'fixtures', 'teams'],
-      caching: {
-        enabled: true,
-        ttl: 3600, // 1 hour
-      },
-      validation: {
-        consistency: true,
-        relationships: true,
-      },
-    },
-    // External API phase configuration
-    externalApi: {
-      batching: {
-        size: 20,
-        concurrency: 3,
-        timeout: 5000, // 5 seconds per request
-      },
-      rateLimit: {
-        requests: 10,
-        period: '1m',
-        strategy: 'sliding-window',
-      },
-      retry: {
-        attempts: 3,
-        backoff: {
-          type: 'exponential',
-          initial: 1000,
-        },
-      },
-    },
-    // Integration phase configuration
-    integration: {
-      strategy: 'upsert',
-      validation: true,
-      rollback: true,
-      notification: true,
-    },
-  },
-} as const;
-```
-
-#### D. Error Handling
-
-```typescript
-interface HybridJobError {
-  // Phase-specific error handling
-  metaPhase: {
-    type: 'META_ERROR';
-    action: 'RETRY' | 'FAIL';
-    maxRetries: 3;
+interface TournamentJobs {
+  POINTS_RACE_UPDATE: {
+    type: 'TOURNAMENT';
+    schedule: '20 6,8,10 * * *';
+    condition: 'isAfterMatchDay';
+    dependencies: ['LIVE_RESULTS'];
+    validation: true;
   };
-  externalPhase: {
-    type: 'API_ERROR';
-    action: 'CONTINUE' | 'RETRY' | 'SKIP';
-    // Continue with partial data
-    partialDataThreshold: 0.8; // 80% success rate acceptable
-  };
-  integrationPhase: {
-    type: 'INTEGRATION_ERROR';
-    action: 'ROLLBACK' | 'RETRY';
-    notification: true;
+  KNOCKOUT_UPDATE: {
+    type: 'TOURNAMENT';
+    schedule: '40 6,8,10 * * *';
+    dependencies: ['POINTS_RACE_UPDATE'];
+    validation: true;
   };
 }
 ```
 
-Characteristics:
+### 4. Hybrid Jobs
 
-- Phased execution approach
-- Batch processing for external calls
-- Rate limiting and retry strategies
-- Partial success handling
-- Data consistency validation
+Complex jobs that combine multiple data sources and require extensive processing.
+
+```mermaid
+flowchart TD
+    subgraph Hybrid Processing
+        H1[Entry Updates]
+        H2[League Processing]
+        H3[Historical Analysis]
+    end
+
+    subgraph Components
+        C1[Meta Data]
+        C2[External API]
+        C3[Batch Processing]
+        C4[Data Integration]
+    end
+
+    C1 --> H1 & H2 & H3
+    C2 --> H1 & H2
+    H1 & H2 & H3 --> C3
+    C3 --> C4
+```
+
+#### A. Hybrid Job Structure
+
+```typescript
+interface HybridJobs {
+  ENTRY_UPDATES: {
+    type: 'HYBRID';
+    phases: {
+      meta: {
+        dependencies: ['events', 'teams'];
+        priority: 'high';
+      };
+      external: {
+        type: 'BATCH';
+        batchSize: 50;
+        rateLimit: {
+          requests: 10;
+          period: '1m';
+        };
+      };
+      integration: {
+        validation: true;
+        consistency: true;
+      };
+    };
+  };
+}
+```
 
 ## Processing Flow
 
