@@ -596,11 +596,18 @@ src/
 │       └── validation.ts         # Phase-specific validation rules
 ├── infrastructure/
 │   ├── api/
-│   │   └── FPLClient.ts          # API client implementation
+│   │   ├── common/
+│   │   │   ├── client.ts         # Base HTTP client implementation
+│   │   │   ├── errors.ts         # API error types
+│   │   │   ├── logs.ts           # API logging utilities
+│   │   │   └── types.ts          # Shared API types
+│   │   └── fpl/
+│   │       ├── client.ts         # FPL-specific client implementation
+│   │       └── config.ts         # FPL API configuration
 │   ├── cache/
-│   │   └── CacheClient.ts        # Cache client implementation
+│   │   └── CacheClient.ts
 │   └── db/
-│       └── Database.ts           # Database client implementation
+│       └── Database.ts
 ├── jobs/
 │   ├── common/
 │   │   ├── types.ts              # Shared job types
@@ -643,19 +650,100 @@ export const validateTeam = (raw: unknown): Either<ValidationError, Team> =>
 2. **Infrastructure Layer** (`src/infrastructure/`)
 
 ```typescript
-// src/infrastructure/api/FPLClient.ts
-export class FPLClient {
-  getTeams(): TaskEither<FPLError, RawTeam[]>;
-  getEvents(): TaskEither<FPLError, RawEvent[]>;
-  getPhases(): TaskEither<FPLError, RawPhase[]>;
+// src/infrastructure/api/common/client.ts
+export class HTTPClient {
+  constructor(config: HTTPClientConfig) {
+    super({
+      baseURL: config?.baseURL,
+      headers: config?.headers,
+      timeout: config?.timeout,
+      retry: {
+        attempts: config?.retry?.attempts,
+        baseDelay: config?.retry?.baseDelay,
+        maxDelay: config?.retry?.maxDelay,
+        shouldRetry: config?.retry?.shouldRetry,
+      },
+      validateStatus: config?.validateStatus,
+    });
+  }
+
+  protected get<T>(url: string, options?: RequestOptions): TaskEither<APIError, T>;
+  protected post<T>(url: string, data: unknown, options?: RequestOptions): TaskEither<APIError, T>;
 }
 
-// src/infrastructure/cache/CacheClient.ts
-export class CacheClient {
-  get<T>(key: string): TaskEither<CacheError, T>;
-  set<T>(key: string, value: T): TaskEither<CacheError, void>;
-  del(pattern: string): TaskEither<CacheError, void>;
+// src/infrastructure/api/fpl/config.ts
+export const BASE_URLS = {
+  FPL: 'https://fantasy.premierleague.com/api',
+} as const;
+
+export const FPL_API_CONFIG = {
+  bootstrap: {
+    static: '/bootstrap-static/',
+  },
+  fixtures: {
+    byGameweek: ({ event }: { event: number }) => `/fixtures/?event=${event}`,
+    live: ({ event }: { event: number }) => `/event/${event}/live/`,
+  },
+  // ... other endpoints
+} as const;
+
+// src/infrastructure/api/fpl/client.ts
+export class FPLClient extends HTTPClient {
+  constructor(config?: FPLClientConfig) {
+    super({
+      baseURL: config?.baseURL ?? BASE_URLS.FPL,
+      headers: {
+        ...createDefaultHeaders(config?.userAgent ?? DEFAULT_USER_AGENT),
+        ...config?.headers,
+      },
+      timeout: config?.timeout ?? DEFAULT_TIMEOUT,
+      retry: {
+        attempts: 5,
+        baseDelay: 2000,
+        maxDelay: 10000,
+        shouldRetry: (error) => error instanceof Error && error.name !== 'ValidationError',
+      },
+    });
+  }
+
+  async getBootstrapStatic(options?: RequestOptions) {
+    return pipe(
+      await this.get<unknown>(FPL_API_CONFIG.bootstrap.static, options),
+      E.chain(validateResponse(EventResponseSchema)),
+      logFplCall(createApiCallContext('getBootstrapStatic')),
+    );
+  }
+
+  async getFixtures(event: number, options?: RequestOptions) {
+    return pipe(
+      await this.get<unknown>(FPL_API_CONFIG.fixtures.byGameweek({ event }), options),
+      logFplCall(createApiCallContext('getFixtures', { event })),
+    );
+  }
+
+  // Other FPL-specific methods...
 }
+
+// src/infrastructure/api/common/logs.ts
+export const createApiLogger = (config: LoggerConfig): Logger => ({
+  name: config.name,
+  level: config.level,
+  filepath: config.filepath,
+});
+
+export const logApiCall =
+  (logger: Logger) =>
+  <T>(context: ApiCallContext) =>
+  (result: Either<Error, T>): Either<Error, T> => {
+    pipe(
+      result,
+      E.fold(
+        (error) => logger.error(context, error),
+        (data) => logger.info(context, { success: true }),
+      ),
+    );
+    return result;
+  };
 ```
 
 3. **Jobs Layer** (`src/jobs/`)
@@ -687,22 +775,9 @@ export const createTeamBootstrapJob = (
 ```typescript
 // src/services/job/JobService.ts
 export class JobService {
-  constructor(
-    private readonly teamJob: BootstrapJob<Team>,
-    private readonly eventJob: BootstrapJob<Event>,
-    private readonly phaseJob: BootstrapJob<Phase>,
-  ) {}
-
-  runBootstrap(): TaskEither<DomainError, void> {
-    return pipe(
-      sequenceT(TE.ApplicativePar)(
-        this.teamJob.process(this.ctx),
-        this.eventJob.process(this.ctx),
-        this.phaseJob.process(this.ctx),
-      ),
-      map(() => undefined),
-    );
-  }
+    private initializeContext = (): ProcessingContext => // ...
+    private handleJobError = (error: DomainError): TaskEither<DomainError, void> => // ...
+    public runBootstrap = (): TaskEither<DomainError, void> => // ...
 }
 ```
 
@@ -755,19 +830,100 @@ export const getTeamById = (db: Database) => (id: string): DBResult<Team> => // 
 2. **Infrastructure Functions** (`src/infrastructure/`)
 
 ```typescript
-// src/infrastructure/api/FPLClient.ts
-export class FPLClient {
-    private fetchWithRetry = <T>(url: string): TaskEither<FPLError, T> => // ...
-    private handleResponse = <T>(response: Response): TaskEither<FPLError, T> => // ...
-    public getTeams = (): TaskEither<FPLError, RawTeam[]> => // ...
+// src/infrastructure/api/common/client.ts
+export class HTTPClient {
+  constructor(config: HTTPClientConfig) {
+    super({
+      baseURL: config?.baseURL,
+      headers: config?.headers,
+      timeout: config?.timeout,
+      retry: {
+        attempts: config?.retry?.attempts,
+        baseDelay: config?.retry?.baseDelay,
+        maxDelay: config?.retry?.maxDelay,
+        shouldRetry: config?.retry?.shouldRetry,
+      },
+      validateStatus: config?.validateStatus,
+    });
+  }
+
+  protected get<T>(url: string, options?: RequestOptions): TaskEither<APIError, T>;
+  protected post<T>(url: string, data: unknown, options?: RequestOptions): TaskEither<APIError, T>;
 }
 
-// src/infrastructure/cache/CacheClient.ts
-export class CacheClient {
-    private createKey = (domain: string, id: string): string => // ...
-    private serializeValue = <T>(value: T): string => // ...
-    public get = <T>(key: string): TaskEither<CacheError, T> => // ...
+// src/infrastructure/api/fpl/config.ts
+export const BASE_URLS = {
+  FPL: 'https://fantasy.premierleague.com/api',
+} as const;
+
+export const FPL_API_CONFIG = {
+  bootstrap: {
+    static: '/bootstrap-static/',
+  },
+  fixtures: {
+    byGameweek: ({ event }: { event: number }) => `/fixtures/?event=${event}`,
+    live: ({ event }: { event: number }) => `/event/${event}/live/`,
+  },
+  // ... other endpoints
+} as const;
+
+// src/infrastructure/api/fpl/client.ts
+export class FPLClient extends HTTPClient {
+  constructor(config?: FPLClientConfig) {
+    super({
+      baseURL: config?.baseURL ?? BASE_URLS.FPL,
+      headers: {
+        ...createDefaultHeaders(config?.userAgent ?? DEFAULT_USER_AGENT),
+        ...config?.headers,
+      },
+      timeout: config?.timeout ?? DEFAULT_TIMEOUT,
+      retry: {
+        attempts: 5,
+        baseDelay: 2000,
+        maxDelay: 10000,
+        shouldRetry: (error) => error instanceof Error && error.name !== 'ValidationError',
+      },
+    });
+  }
+
+  async getBootstrapStatic(options?: RequestOptions) {
+    return pipe(
+      await this.get<unknown>(FPL_API_CONFIG.bootstrap.static, options),
+      E.chain(validateResponse(EventResponseSchema)),
+      logFplCall(createApiCallContext('getBootstrapStatic')),
+    );
+  }
+
+  async getFixtures(event: number, options?: RequestOptions) {
+    return pipe(
+      await this.get<unknown>(FPL_API_CONFIG.fixtures.byGameweek({ event }), options),
+      logFplCall(createApiCallContext('getFixtures', { event })),
+    );
+  }
+
+  // Other FPL-specific methods...
 }
+
+// src/infrastructure/api/common/logs.ts
+export const createApiLogger = (config: LoggerConfig): Logger => ({
+  name: config.name,
+  level: config.level,
+  filepath: config.filepath,
+});
+
+export const logApiCall =
+  (logger: Logger) =>
+  <T>(context: ApiCallContext) =>
+  (result: Either<Error, T>): Either<Error, T> => {
+    pipe(
+      result,
+      E.fold(
+        (error) => logger.error(context, error),
+        (data) => logger.info(context, { success: true }),
+      ),
+    );
+    return result;
+  };
 ```
 
 3. **Job Functions** (`src/jobs/`)
