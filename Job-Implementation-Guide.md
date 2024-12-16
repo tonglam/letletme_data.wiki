@@ -1,3 +1,5 @@
+# Functional Job System Implementation Guide
+
 ## 1. Bootstrap Job Overview
 
 ### A. Purpose and Scope
@@ -43,29 +45,44 @@ graph LR
 
 ```mermaid
 graph TD
-    subgraph Data Dependencies
+    %% Data Dependencies
+    subgraph Dependencies
         A[Teams] -->|Required for| B[Events]
         B -->|Required for| C[Phases]
     end
 
-    subgraph Processing Steps
-        D[1. Teams Processing] -->|Success| E[2. Events Processing]
-        E -->|Success| F[3. Phases Processing]
-
-        D -->|Contains| D1[Team Details]
-        D -->|Contains| D2[Team Stats]
-
-        E -->|Contains| E1[Event Schedule]
-        E -->|Contains| E2[Event Status]
-
-        F -->|Contains| F1[Phase Rules]
-        F -->|Contains| F2[Phase Timeline]
+    %% Processing Flow
+    subgraph Process
+        D[Teams Processing] -->|Success| E[Events Processing]
+        E -->|Success| F[Phases Processing]
     end
 
-    subgraph Validation Flow
+    %% Team Details
+    subgraph TeamData
+        D --> D1[Team Details]
+        D --> D2[Team Stats]
+    end
+
+    %% Event Details
+    subgraph EventData
+        E --> E1[Event Schedule]
+        E --> E2[Event Status]
+    end
+
+    %% Phase Details
+    subgraph PhaseData
+        F --> F1[Phase Rules]
+        F --> F2[Phase Timeline]
+    end
+
+    %% Validation Chain
+    subgraph Validation
         V1[Team Validation] -->|Valid| V2[Event Validation]
         V2 -->|Valid| V3[Phase Validation]
+    end
 
+    %% Recovery Flow
+    subgraph Recovery
         V1 -->|Invalid| R1[Team Recovery]
         V2 -->|Invalid| R2[Event Recovery]
         V3 -->|Invalid| R3[Phase Recovery]
@@ -119,22 +136,111 @@ const processInOrder = pipe(
 
 ### A. Type Definitions
 
+```typescript
+// Domain Types
+interface BaseDomainType {
+  id: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+// Raw Types from API
+interface RawTeam {
+  readonly id: number;
+  readonly name: string;
+  readonly shortName: string;
+  readonly strength: number;
+}
+
+interface RawEvent {
+  readonly id: number;
+  readonly name: string;
+  readonly startTime: string;
+  readonly teamIds: readonly number[];
+}
+
+interface RawPhase {
+  readonly id: number;
+  readonly name: string;
+  readonly eventId: number;
+  readonly rules: readonly string[];
+}
+
+// Validated Domain Types
+interface Team extends BaseDomainType {
+  readonly name: string;
+  readonly shortName: string;
+  readonly strength: number;
+}
+
+interface Event extends BaseDomainType {
+  readonly name: string;
+  readonly startTime: Date;
+  readonly teams: readonly Team[];
+}
+
+interface Phase extends BaseDomainType {
+  readonly name: string;
+  readonly event: Event;
+  readonly rules: readonly string[];
+}
+
+// Error Types
+type DomainError =
+  | { readonly _tag: 'ValidationError'; readonly message: string }
+  | { readonly _tag: 'PersistenceError'; readonly cause: Error }
+  | { readonly _tag: 'CacheError'; readonly key: string };
+
+// Processing Types
+interface ProcessingContext {
+  readonly transaction: Transaction;
+  readonly cache: CacheClient;
+  readonly logger: Logger;
+}
+
+type ProcessFn<T> = (ctx: ProcessingContext) => TaskEither<DomainError, T>;
+
+// Service Types
+interface BootstrapService {
+  readonly processTeams: ProcessFn<readonly Team[]>;
+  readonly processEvents: (teams: readonly Team[]) => ProcessFn<readonly Event[]>;
+  readonly processPhases: (events: readonly Event[]) => ProcessFn<readonly Phase[]>;
+}
+
+// Validation Types
+type Validator<T> = (raw: unknown) => Either<ValidationError, T>;
+type ValidationRule<T> = (value: T) => Either<ValidationError, T>;
+
+const validateTeam: Validator<Team> = flow(
+  validateRequired('name'),
+  chain(validateString('shortName')),
+  chain(validateNumber('strength')),
+);
+
+// Effect Types
+type EffectResult<T> = TaskEither<DomainError, T>;
+type CacheResult<T> = TaskEither<CacheError, T>;
+type DBResult<T> = TaskEither<PersistenceError, T>;
+```
+
 ```mermaid
 graph TD
     A[Domain Types] --> B[Raw Types]
     A --> C[Validated Types]
     A --> D[Cached Types]
 
-    subgraph Raw Types
-        B1[RawTeam]
-        B2[RawEvent]
-        B3[RawPhase]
+    subgraph Type Hierarchy
+        B1[BaseDomainType]
+        B1 --> C1[Team]
+        B1 --> C2[Event]
+        B1 --> C3[Phase]
     end
 
-    subgraph Validated Types
-        C1[Team]
-        C2[Event]
-        C3[Phase]
+    subgraph Error Handling
+        E1[DomainError]
+        E1 --> E2[ValidationError]
+        E1 --> E3[PersistenceError]
+        E1 --> E4[CacheError]
     end
 ```
 
@@ -281,3 +387,153 @@ graph TD
 - Database connectivity
 - Cache status
 - Domain validation status
+
+## 9. Implementation Examples
+
+### A. Type-Safe Job Implementation
+
+```typescript
+// Job Definition
+interface BootstrapJob<T extends BaseDomainType> {
+  readonly process: ProcessFn<readonly T[]>;
+  readonly validate: Validator<T>;
+  readonly persist: (data: readonly T[]) => DBResult<void>;
+  readonly cache: (data: readonly T[]) => CacheResult<void>;
+}
+
+// Concrete Implementation
+const createTeamBootstrapJob = (
+  fplClient: FPLClient,
+  db: Database,
+  cache: CacheClient,
+): BootstrapJob<Team> => ({
+  process: (ctx: ProcessingContext) =>
+    pipe(
+      fplClient.getTeams(),
+      chain(validateTeams),
+      chain(persistTeams(db)),
+      chain(cacheTeams(cache)),
+    ),
+  validate: flow(
+    validateRequired('name'),
+    chain(validateString('shortName')),
+    chain(validateNumber('strength')),
+  ),
+  persist: (teams) =>
+    db.transaction((tx) =>
+      pipe(
+        tx.teams.deleteMany({}),
+        chain(() => tx.teams.createMany({ data: teams })),
+      ),
+    ),
+  cache: (teams) =>
+    pipe(
+      cache.del('teams:*'),
+      chain(() => cache.set('teams:all', teams)),
+    ),
+});
+
+// Error Handling
+const withErrorHandling = <T>(job: BootstrapJob<T>): BootstrapJob<T> => ({
+  ...job,
+  process: (ctx) =>
+    pipe(
+      job.process(ctx),
+      orElse((error) =>
+        pipe(
+          logError(error),
+          chain(retryStrategy),
+          chain(() => job.process(ctx)),
+        ),
+      ),
+    ),
+});
+
+// Composition
+const createBootstrapPipeline = (
+  teamJob: BootstrapJob<Team>,
+  eventJob: BootstrapJob<Event>,
+  phaseJob: BootstrapJob<Phase>,
+) =>
+  pipe(
+    teamJob.process,
+    chain((teams) => eventJob.process({ teams })),
+    chain((events) => phaseJob.process({ events })),
+  );
+```
+
+### B. Validation Implementation
+
+```typescript
+// Validation Rules
+const validateTeam = (raw: unknown): Either<ValidationError, Team> =>
+  pipe(
+    raw,
+    validateShape({
+      id: validateNumber,
+      name: validateString,
+      shortName: validateString,
+      strength: validateNumber,
+    }),
+    map(transformToTeam),
+  );
+
+// Smart Constructors
+const createTeam = (raw: RawTeam): Either<ValidationError, Team> =>
+  pipe(
+    raw,
+    validateTeam,
+    map((validated) => ({
+      ...validated,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    })),
+  );
+
+// Validation Combinators
+const validateAll =
+  <T>(validators: readonly Validator<T>[]): Validator<T> =>
+  (value: T) =>
+    pipe(
+      validators,
+      A.sequence(E.Applicative),
+      map(() => value),
+    );
+```
+
+### C. Effect Management
+
+```typescript
+// Effect Composition
+const processTeams = (ctx: ProcessingContext): TaskEither<DomainError, readonly Team[]> =>
+  pipe(
+    ctx.fplClient.getTeams(),
+    mapLeft(toFPLError),
+    chain(validateTeams),
+    chainFirst(logProcessing('teams')),
+    chain(persistTeams(ctx.db)),
+    chain(cacheTeams(ctx.cache)),
+  );
+
+// Transaction Management
+const withTransaction = <T>(
+  db: Database,
+  operation: (tx: Transaction) => TaskEither<DomainError, T>,
+): TaskEither<DomainError, T> => pipe(db.transaction(operation), mapLeft(toPersistenceError));
+
+// Cache Management
+const withCache = <T>(
+  cache: CacheClient,
+  key: string,
+  operation: () => TaskEither<DomainError, T>,
+): TaskEither<DomainError, T> =>
+  pipe(
+    cache.get<T>(key),
+    orElse(() =>
+      pipe(
+        operation(),
+        chainFirst((result) => cache.set(key, result)),
+      ),
+    ),
+  );
+```
