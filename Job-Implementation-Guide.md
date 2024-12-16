@@ -1,5 +1,3 @@
-# Functional Job System Implementation Guide
-
 ## 1. Bootstrap Job Overview
 
 ### A. Purpose and Scope
@@ -45,92 +43,134 @@ graph LR
 
 ```mermaid
 graph TD
-    %% Data Dependencies
-    subgraph Dependencies
-        A[Teams] -->|Required for| B[Events]
-        B -->|Required for| C[Phases]
+    %% Data Source
+    API[FPL API] --> T[Raw Teams Data]
+    API --> E[Raw Events Data]
+    API --> P[Raw Phases Data]
+
+    %% Independent Domain Processing
+    subgraph Teams Domain
+        T --> TV[Validate]
+        TV --> TP[Persist]
+        TP --> TC[Cache]
     end
 
-    %% Processing Flow
-    subgraph Process
-        D[Teams Processing] -->|Success| E[Events Processing]
-        E -->|Success| F[Phases Processing]
+    subgraph Events Domain
+        E --> EV[Validate]
+        EV --> EP[Persist]
+        EP --> EC[Cache]
     end
 
-    %% Team Details
-    subgraph TeamData
-        D --> D1[Team Details]
-        D --> D2[Team Stats]
-    end
-
-    %% Event Details
-    subgraph EventData
-        E --> E1[Event Schedule]
-        E --> E2[Event Status]
-    end
-
-    %% Phase Details
-    subgraph PhaseData
-        F --> F1[Phase Rules]
-        F --> F2[Phase Timeline]
-    end
-
-    %% Validation Chain
-    subgraph Validation
-        V1[Team Validation] -->|Valid| V2[Event Validation]
-        V2 -->|Valid| V3[Phase Validation]
-    end
-
-    %% Recovery Flow
-    subgraph Recovery
-        V1 -->|Invalid| R1[Team Recovery]
-        V2 -->|Invalid| R2[Event Recovery]
-        V3 -->|Invalid| R3[Phase Recovery]
+    subgraph Phases Domain
+        P --> PV[Validate]
+        PV --> PP[Persist]
+        PP --> PC[Cache]
     end
 ```
 
-#### Processing Requirements
+#### Domain Processing
 
-1. **Team Processing**
+1. **Independent Domains**
 
-   - Must complete successfully before events
-   - Includes team details and statistics
-   - Validates team existence and data integrity
+   - Teams, Events, and Phases are separate bounded contexts
+   - Each domain has its own data model and validation rules
+   - No cross-domain dependencies in processing
 
-2. **Event Processing**
+2. **Parallel Processing**
 
-   - Requires valid team data
-   - Links events to participating teams
-   - Validates event schedules and statuses
+   - All domains can be processed simultaneously
+   - Each domain maintains its own state
+   - Independent validation and persistence
 
-3. **Phase Processing**
-   - Requires both team and event data
-   - Establishes phase rules and timelines
-   - Validates phase relationships
+3. **Shared Infrastructure**
+   - Common FPL API client
+   - Shared database connection pool
+   - Unified cache strategy
+   - Common error handling patterns
 
-#### Dependency Management
+#### Implementation Example
 
 ```typescript
-type ProcessingResult<T> = TaskEither<ProcessingError, T>;
-
-interface ProcessingDependencies {
-  teams: ProcessingResult<Team[]>;
-  events: ProcessingResult<Event[]>;
-  phases: ProcessingResult<Phase[]>;
+// Independent domain processing
+interface DomainProcessor<T extends BaseDomainType> {
+  readonly validate: (raw: unknown) => Either<ValidationError, T>;
+  readonly persist: (data: T) => TaskEither<PersistenceError, T>;
+  readonly cache: (data: T) => TaskEither<CacheError, void>;
 }
 
-const processInOrder = pipe(
-  processTeams,
-  chain((teams) => processEvents(teams)),
-  chain((events) => processPhases(events)),
-);
+// Parallel domain processing
+const processAllDomains = (api: FPLClient): TaskEither<DomainError, void> =>
+  pipe(
+    sequenceT(TE.ApplicativePar)(
+      // Parallel execution
+      processTeamDomain(api),
+      processEventDomain(api),
+      processPhaseDomain(api),
+    ),
+    map(() => undefined),
+  );
+
+// Example team domain processor
+const teamProcessor: DomainProcessor<Team> = {
+  validate: flow(
+    validateShape({
+      id: validateNumber,
+      name: validateString,
+      shortName: validateString,
+      strength: validateNumber,
+    }),
+    map(transformToTeam),
+  ),
+  persist: (team) => pipe(db.teams.create({ data: team }), mapLeft(toPersistenceError)),
+  cache: (team) => pipe(cache.set(`team:${team.id}`, team), mapLeft(toCacheError)),
+};
+
+// Independent domain processing
+const processTeamDomain = (api: FPLClient): TaskEither<DomainError, void> =>
+  pipe(
+    api.getTeams(),
+    chain(validateTeams(teamProcessor.validate)),
+    chain(persistTeams(teamProcessor.persist)),
+    chain(cacheTeams(teamProcessor.cache)),
+  );
+
+// Similar independent processors for events and phases
 ```
 
-#### Recovery Strategy
+#### Error Handling
 
-- Each processing step has its own recovery mechanism
-- Failed dependencies block dependent processing
-- Partial success states are handled gracefully
+```typescript
+// Domain-specific error handling
+const handleDomainError =
+  <T>(domain: string) =>
+  (error: DomainError): TaskEither<DomainError, T> =>
+    pipe(
+      TE.left(error),
+      chainFirst((e) => logError(`${domain} processing failed: ${e.message}`)),
+      chain((e) => retryStrategy(domain, e)),
+    );
+
+// Independent retry strategies
+const retryStrategy = (domain: string, error: DomainError): TaskEither<DomainError, void> => {
+  switch (error._tag) {
+    case 'ValidationError':
+      return pipe(
+        logValidationError(domain, error),
+        map(() => undefined),
+      );
+    case 'PersistenceError':
+      return pipe(
+        retryWithBackoff(3),
+        chain(() => TE.right(undefined)),
+      );
+    case 'CacheError':
+      return pipe(
+        invalidateCache(domain),
+        map(() => undefined),
+      );
+  }
+};
+```
 
 ## 3. Implementation Details
 
@@ -410,9 +450,9 @@ const createTeamBootstrapJob = (
   process: (ctx: ProcessingContext) =>
     pipe(
       fplClient.getTeams(),
-      chain(validateTeams),
-      chain(persistTeams(db)),
-      chain(cacheTeams(cache)),
+      chain(validateTeams(teamProcessor.validate)),
+      chain(persistTeams(teamProcessor.persist)),
+      chain(cacheTeams(teamProcessor.cache)),
     ),
   validate: flow(
     validateRequired('name'),
@@ -537,3 +577,249 @@ const withCache = <T>(
     ),
   );
 ```
+
+## 10. Folder Structure and File Organization
+
+### A. Project Structure
+
+```
+src/
+├── domain/
+│   ├── teams/
+│   │   ├── types.ts              # Team domain types
+│   │   └── validation.ts         # Team-specific validation rules
+│   ├── events/
+│   │   ├── types.ts              # Event domain types
+│   │   └── validation.ts         # Event-specific validation rules
+│   └── phases/
+│       ├── types.ts              # Phase domain types
+│       └── validation.ts         # Phase-specific validation rules
+├── infrastructure/
+│   ├── api/
+│   │   └── FPLClient.ts          # API client implementation
+│   ├── cache/
+│   │   └── CacheClient.ts        # Cache client implementation
+│   └── db/
+│       └── Database.ts           # Database client implementation
+├── jobs/
+│   ├── common/
+│   │   ├── types.ts              # Shared job types
+│   │   └── utils.ts              # Common job utilities
+│   └── bootstrap/
+│       ├── TeamBootstrapJob.ts   # Team bootstrap implementation
+│       ├── EventBootstrapJob.ts  # Event bootstrap implementation
+│       └── PhaseBootstrapJob.ts  # Phase bootstrap implementation
+└── services/
+    └── job/
+        └── JobService.ts         # Job orchestration service
+```
+
+### B. File Contents and Responsibilities
+
+1. **Domain Layer** (`src/domain/`)
+
+```typescript
+// src/domain/teams/types.ts
+export interface Team extends BaseDomainType {
+  readonly name: string;
+  readonly shortName: string;
+  readonly strength: number;
+}
+
+// src/domain/teams/validation.ts
+export const validateTeam = (raw: unknown): Either<ValidationError, Team> =>
+  pipe(
+    raw,
+    validateShape({
+      id: validateNumber,
+      name: validateString,
+      shortName: validateString,
+      strength: validateNumber,
+    }),
+    map(transformToTeam),
+  );
+```
+
+2. **Infrastructure Layer** (`src/infrastructure/`)
+
+```typescript
+// src/infrastructure/api/FPLClient.ts
+export class FPLClient {
+  getTeams(): TaskEither<FPLError, RawTeam[]>;
+  getEvents(): TaskEither<FPLError, RawEvent[]>;
+  getPhases(): TaskEither<FPLError, RawPhase[]>;
+}
+
+// src/infrastructure/cache/CacheClient.ts
+export class CacheClient {
+  get<T>(key: string): TaskEither<CacheError, T>;
+  set<T>(key: string, value: T): TaskEither<CacheError, void>;
+  del(pattern: string): TaskEither<CacheError, void>;
+}
+```
+
+3. **Jobs Layer** (`src/jobs/`)
+
+```typescript
+// src/jobs/common/types.ts
+export interface BootstrapJob<T extends BaseDomainType> {
+  readonly process: ProcessFn<readonly T[]>;
+  readonly validate: Validator<T>;
+  readonly persist: (data: readonly T[]) => DBResult<void>;
+  readonly cache: (data: readonly T[]) => CacheResult<void>;
+}
+
+// src/jobs/bootstrap/TeamBootstrapJob.ts
+export const createTeamBootstrapJob = (
+  fplClient: FPLClient,
+  db: Database,
+  cache: CacheClient,
+): BootstrapJob<Team> => ({
+  process: processTeams,
+  validate: validateTeam,
+  persist: persistTeams,
+  cache: cacheTeams,
+});
+```
+
+4. **Services Layer** (`src/services/`)
+
+```typescript
+// src/services/job/JobService.ts
+export class JobService {
+  constructor(
+    private readonly teamJob: BootstrapJob<Team>,
+    private readonly eventJob: BootstrapJob<Event>,
+    private readonly phaseJob: BootstrapJob<Phase>,
+  ) {}
+
+  runBootstrap(): TaskEither<DomainError, void> {
+    return pipe(
+      sequenceT(TE.ApplicativePar)(
+        this.teamJob.process(this.ctx),
+        this.eventJob.process(this.ctx),
+        this.phaseJob.process(this.ctx),
+      ),
+      map(() => undefined),
+    );
+  }
+}
+```
+
+### C. Key Design Points
+
+1. **Domain Separation**
+
+   - Each domain has its own folder with types and validation
+   - No cross-domain dependencies in domain layer
+
+2. **Infrastructure Isolation**
+
+   - External services are abstracted in infrastructure layer
+   - Clean interfaces for API, cache, and database
+
+3. **Job Organization**
+
+   - Common job types and utilities are shared
+   - Each bootstrap job has its own file
+   - Clear separation of concerns
+
+4. **Service Layer**
+   - Orchestrates job execution
+   - Handles high-level flow control
+   - Manages dependencies
+
+### D. Function Locations
+
+1. **Domain Functions** (`src/domain/`)
+
+```typescript
+// src/domain/teams/types.ts
+export interface Team extends BaseDomainType {
+    readonly id: string;
+    readonly name: string;
+    readonly shortName: string;
+    readonly strength: number;
+}
+
+// src/domain/teams/validation.ts
+export const validateTeamShape = (raw: unknown): Either<ValidationError, RawTeam> => // ...
+export const validateTeamRules = (team: RawTeam): Either<ValidationError, Team> => // ...
+export const transformTeam = (raw: RawTeam): Team => // ...
+
+// src/domain/teams/repository.ts
+export const saveTeam = (db: Database) => (team: Team): DBResult<Team> => // ...
+export const getTeamById = (db: Database) => (id: string): DBResult<Team> => // ...
+```
+
+2. **Infrastructure Functions** (`src/infrastructure/`)
+
+```typescript
+// src/infrastructure/api/FPLClient.ts
+export class FPLClient {
+    private fetchWithRetry = <T>(url: string): TaskEither<FPLError, T> => // ...
+    private handleResponse = <T>(response: Response): TaskEither<FPLError, T> => // ...
+    public getTeams = (): TaskEither<FPLError, RawTeam[]> => // ...
+}
+
+// src/infrastructure/cache/CacheClient.ts
+export class CacheClient {
+    private createKey = (domain: string, id: string): string => // ...
+    private serializeValue = <T>(value: T): string => // ...
+    public get = <T>(key: string): TaskEither<CacheError, T> => // ...
+}
+```
+
+3. **Job Functions** (`src/jobs/`)
+
+```typescript
+// src/jobs/common/utils.ts
+export const withRetry = <T>(operation: () => TaskEither<Error, T>): TaskEither<Error, T> => // ...
+export const withCache = <T>(key: string, operation: () => TaskEither<Error, T>): TaskEither<Error, T> => // ...
+
+// src/jobs/bootstrap/TeamBootstrapJob.ts
+const processTeams = (ctx: ProcessingContext): TaskEither<DomainError, Team[]> => // ...
+const validateTeams = (teams: RawTeam[]): TaskEither<ValidationError, Team[]> => // ...
+const persistTeams = (teams: Team[]): TaskEither<PersistenceError, Team[]> => // ...
+export const createTeamBootstrapJob = (deps: Dependencies): BootstrapJob<Team> => // ...
+```
+
+4. **Service Functions** (`src/services/`)
+
+```typescript
+// src/services/job/JobService.ts
+export class JobService {
+    private initializeContext = (): ProcessingContext => // ...
+    private handleJobError = (error: DomainError): TaskEither<DomainError, void> => // ...
+    public runBootstrap = (): TaskEither<DomainError, void> => // ...
+}
+```
+
+### E. Function Responsibilities
+
+1. **Domain Layer Functions**
+
+   - Type definitions and interfaces
+   - Domain-specific validation rules
+   - Data transformation logic
+   - Repository operations
+
+2. **Infrastructure Layer Functions**
+
+   - External API communication
+   - Cache operations
+   - Database connections
+   - Error handling for external services
+
+3. **Job Layer Functions**
+
+   - Job-specific processing logic
+   - Orchestration of domain operations
+   - Error recovery and retries
+   - Cache management for job results
+
+4. **Service Layer Functions**
+   - High-level business operations
+   - Transaction management
+   - Cross-cutting concerns
+   - Service composition
