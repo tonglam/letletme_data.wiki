@@ -1,306 +1,280 @@
-## 1. Project Structure
+# Functional Job System Implementation Guide
 
-```
-src/
-├── jobs/
-│   ├── meta/             # Meta jobs implementation
-│   ├── time-based/       # Time-based jobs
-│   ├── tournament/       # Tournament processing jobs
-│   └── hybrid/          # Complex hybrid jobs
-├── services/
-│   ├── job/             # Job service
-│   ├── cache/           # Cache service
-│   ├── monitor/         # Monitoring service
-│   └── alert/           # Alert service
-├── infrastructure/
-│   ├── redis/           # Redis configuration
-│   ├── postgres/        # PostgreSQL setup
-│   ├── queue/           # BullMQ setup
-│   └── monitoring/      # Monitoring infrastructure
-└── utils/
-    ├── logger/          # Logging utilities
-    ├── metrics/         # Metrics collection
-    └── validation/      # Data validation
+## 1. Architecture Overview
+
+### A. Layer Structure
+
+```mermaid
+graph TD
+    A[Domain Layer] --> |defines interfaces| B[Service Layer]
+    B --> |uses| A
+    B --> |uses| C[Infrastructure Layer]
+    C --> |implements interfaces from| A
 ```
 
-## 2. Core Components Implementation
+### B. Key Principles
 
-### A. Job Service Implementation
+- Functional Programming First
+- Pure Domain Logic
+- Explicit Effects
+- Immutable Data
+- Type Safety
 
-```typescript
-// src/services/job/JobService.ts
-export class JobService {
-  private queues: Map<string, Queue>;
-  private workers: Map<string, Worker>;
-  private cacheService: CacheService;
-  private monitorService: MonitorService;
+### C. Layer Responsibilities
 
-  constructor() {
-    this.initializeQueues();
-    this.setupWorkers();
-    this.registerEventHandlers();
-  }
-
-  private initializeQueues() {
-    // Initialize different job queues with their configurations
-    const queueConfigs = {
-      meta: { priority: 'high' },
-      timeBased: { priority: 'critical' },
-      tournament: { priority: 'medium' },
-      hybrid: { priority: 'low' },
-    };
-    // Implementation details...
-  }
-
-  private setupWorkers() {
-    // Setup worker pools for different job types
-    // Implementation details...
-  }
-
-  private registerEventHandlers() {
-    // Register event handlers for job lifecycle events
-    // Implementation details...
-  }
-}
+```mermaid
+graph TB
+    subgraph Domain Layer
+        A1[Pure Business Logic]
+        A2[Domain Models]
+        A3[Domain Events]
+    end
+    subgraph Service Layer
+        B1[Use Case Orchestration]
+        B2[Transaction Management]
+        B3[Cross-Domain Coordination]
+    end
+    subgraph Infrastructure Layer
+        C1[External APIs]
+        C2[Database Access]
+        C3[Caching]
+    end
 ```
 
-### B. Cache Service Implementation
+## 2. Integration Patterns
 
-```typescript
-// src/services/cache/CacheService.ts
-export class CacheService {
-  private redisClient: Redis;
-  private localCache: Map<string, any>;
+### A. Functional Integration
 
-  constructor() {
-    this.initializeRedisClient();
-    this.setupCacheStrategies();
-  }
-
-  private initializeRedisClient() {
-    // Setup Redis connection
-    // Implementation details...
-  }
-
-  private setupCacheStrategies() {
-    // Configure caching strategies for different data types
-    // Implementation details...
-  }
-}
+```mermaid
+graph TD
+    A[Pure Functions] --> |compose| B[Effects]
+    B --> |TaskEither| C[IO Operations]
+    A --> |Either| D[Validations]
+    D --> |pipe| B
 ```
 
-## 3. Job Implementations
+### B. Effect Management
 
-### A. Meta Jobs
+```mermaid
+sequenceDiagram
+    participant E as Effect
+    participant P as Pure Logic
+    participant R as Result
 
-```typescript
-// src/jobs/meta/BootstrapJob.ts
-export class BootstrapJob implements IJob {
-  async execute(data: JobData): Promise<void> {
-    // 1. Validate current meta data
-    // 2. Fetch updates from FPL API
-    // 3. Process and validate updates
-    // 4. Update cache and database
-    // Implementation details...
-  }
-
-  private async validateMetaData() {
-    // Validation logic...
-  }
-
-  private async processUpdates() {
-    // Update processing logic...
-  }
-}
+    E->>P: TaskEither<Error, Data>
+    P->>P: Either<Error, Result>
+    P->>R: TaskEither<Error, Result>
 ```
 
-### B. Time-Based Jobs
+### C. Data Flow with Effects
 
-```typescript
-// src/jobs/time-based/LiveUpdateJob.ts
-export class LiveUpdateJob implements IJob {
-  async execute(data: JobData): Promise<void> {
-    // 1. Check time window validity
-    // 2. Process live updates
-    // 3. Update caches
-    // 4. Notify subscribers
-    // Implementation details...
-  }
-
-  private async processLiveUpdates() {
-    // Live update processing logic...
-  }
-}
+```mermaid
+graph LR
+    A[Raw Data] --> |TaskEither| B[Validation]
+    B --> |Either| C[Domain Logic]
+    C --> |TaskEither| D[Persistence]
+    D --> |TaskEither| E[Cache]
 ```
 
-## 4. Infrastructure Setup
+### D. Error Channel
 
-### A. Redis Configuration
-
-```typescript
-// src/infrastructure/redis/config.ts
-export const redisConfig = {
-  host: process.env.REDIS_HOST,
-  port: parseInt(process.env.REDIS_PORT),
-  password: process.env.REDIS_PASSWORD,
-  db: 0,
-  maxRetriesPerRequest: 3,
-  retryStrategy: (times: number) => Math.min(times * 50, 2000),
-};
+```mermaid
+graph LR
+    A[Effect Error] --> |mapLeft| B[Domain Error]
+    B --> |fold| C[Service Error]
+    C --> |match| D[Response]
 ```
 
-### B. Queue Configuration
+## 3. Bootstrap Process Design
 
-```typescript
-// src/infrastructure/queue/config.ts
-export const queueConfig = {
-  defaultJobOptions: {
-    attempts: 3,
-    backoff: {
-      type: 'exponential',
-      delay: 1000,
-    },
-    removeOnComplete: true,
-    removeOnFail: false,
-  },
-  settings: {
-    lockDuration: 30000,
-    stalledInterval: 30000,
-    maxStalledCount: 3,
-  },
-};
+### A. Functional Data Flow
+
+```mermaid
+graph TD
+    A[FPL API Response] -->|TaskEither| B[Parse Raw Data]
+    B -->|Either| C[Domain Validation]
+    C -->|TaskEither| D[Persistence]
+
+    subgraph Pure Functions
+        B1[Parse Teams]
+        B2[Parse Events]
+        B3[Parse Phases]
+    end
+
+    subgraph Effects
+        C1[Save Teams]
+        C2[Save Events]
+        C3[Save Phases]
+    end
 ```
 
-## 5. Monitoring Implementation
+### B. Effect Composition
 
-### A. Metrics Collection
+```mermaid
+sequenceDiagram
+    participant API as FPL API
+    participant P as Pure Logic
+    participant E as Effects
+    participant DB as Database
 
-```typescript
-// src/services/monitor/MetricsService.ts
-export class MetricsService {
-  private metrics: Map<string, Metric>;
-  private timeseriesDB: TimeSeriesDB;
+    API->>P: Raw Data
+    activate P
+    Note over P: Parse & Validate
+    P-->>E: Domain Models
+    deactivate P
 
-  constructor() {
-    this.initializeMetrics();
-    this.setupCollectors();
-  }
-
-  private initializeMetrics() {
-    // Setup metrics collectors
-    // Implementation details...
-  }
-
-  private setupCollectors() {
-    // Configure metric collection
-    // Implementation details...
-  }
-}
+    activate E
+    Note over E: Compose Effects
+    E->>DB: Persist Teams
+    E->>DB: Persist Events
+    E->>DB: Persist Phases
+    deactivate E
 ```
 
-### B. Alert System
+### C. Domain Processing
 
-```typescript
-// src/services/alert/AlertService.ts
-export class AlertService {
-  private telegramBot: TelegramBot;
-  private alertRules: AlertRules;
+```mermaid
+graph LR
+    subgraph Pure Domain Logic
+        A[Validate Teams] --> B[Validate Events]
+        B --> C[Validate Phases]
+    end
 
-  constructor() {
-    this.initializeTelegramBot();
-    this.setupAlertRules();
-  }
+    subgraph Effect Handling
+        D[Team Effects] --> E[Event Effects]
+        E --> F[Phase Effects]
+    end
 
-  private initializeTelegramBot() {
-    // Setup Telegram bot
-    // Implementation details...
-  }
-
-  private setupAlertRules() {
-    // Configure alert rules
-    // Implementation details...
-  }
-}
+    A --> D
+    B --> E
+    C --> F
 ```
 
-## 6. Testing Strategy
+### D. Error Recovery Flow
 
-### A. Unit Tests
+```mermaid
+graph TD
+    A[Effect Error] --> B{Error Type}
+    B -->|Pure Validation| C[Either.left]
+    B -->|IO Operation| D[TaskEither.left]
 
-```typescript
-// tests/unit/jobs/meta/BootstrapJob.test.ts
-describe('BootstrapJob', () => {
-  it('should validate meta data correctly', async () => {
-    // Test implementation...
-  });
+    C --> E[Handle Pure Error]
+    D --> F[Handle Effect Error]
 
-  it('should handle API errors gracefully', async () => {
-    // Test implementation...
-  });
-
-  it('should update cache after successful execution', async () => {
-    // Test implementation...
-  });
-});
+    E --> G[Continue Processing]
+    F --> H[Retry Strategy]
 ```
 
-### B. Integration Tests
+### E. Key Design Points
 
-```typescript
-// tests/integration/services/JobService.test.ts
-describe('JobService Integration', () => {
-  it('should process jobs in correct order', async () => {
-    // Test implementation...
-  });
+1. **Pure Function Composition**
 
-  it('should handle concurrent job execution', async () => {
-    // Test implementation...
-  });
-});
+   - Separate pure validation from effects
+   - Compose transformations with pipe
+   - Handle validation with Either
+   - Process effects with TaskEither
+
+2. **Effect Management**
+
+   - Explicit effect types
+   - Composable effect chains
+   - Error recovery strategies
+   - Transaction boundaries
+
+3. **Data Dependencies**
+
+   - Pure validation order
+   - Effect execution order
+   - Rollback strategies
+   - Cache invalidation
+
+4. **Performance Strategy**
+   - Parallel pure operations
+   - Sequential effects where needed
+   - Optimized cache updates
+   - Smart retries
+
+## 4. Best Practices
+
+### A. Functional Principles
+
+- Compose pure functions
+- Handle effects explicitly
+- Use monadic operations
+- Maintain referential transparency
+
+### B. Effect Management
+
+- Use TaskEither for async operations
+- Use Either for synchronous validations
+- Compose effects with pipe
+- Handle errors functionally
+
+### C. Data Flow
+
+- Keep data immutable
+- Transform through pure functions
+- Validate at boundaries
+- Cache computed results
+
+## 5. Testing Strategy
+
+### A. Test Organization
+
+```mermaid
+graph TD
+    A[Unit Tests] --> B[Domain Logic]
+    A --> C[Pure Functions]
+    D[Integration Tests] --> E[Service Layer]
+    D --> F[Infrastructure]
+    G[E2E Tests] --> H[Complete Flow]
 ```
 
-## 7. Troubleshooting Guide
+### B. Testing Approach
 
-### A. Common Issues
+- Domain: Pure function testing
+- Service: Integration testing
+- Infrastructure: Mock external services
+- E2E: Full flow testing
 
-1. Redis Connection Issues
+## 6. Performance Considerations
 
-   ```typescript
-   // Check Redis connection
-   async function checkRedisConnection() {
-     try {
-       await redis.ping();
-     } catch (error) {
-       // Handle connection error
-     }
-   }
-   ```
+### A. Caching Strategy
 
-2. Job Processing Issues
-   ```typescript
-   // Check job status
-   async function checkJobStatus(jobId: string) {
-     const job = await Queue.getJob(jobId);
-     return {
-       status: job.status,
-       progress: job.progress,
-       attempts: job.attemptsMade,
-       logs: await job.logs(),
-     };
-   }
-   ```
-
-### B. Recovery Procedures
-
-```typescript
-// src/utils/recovery/RecoveryProcedures.ts
-export class RecoveryProcedures {
-  async recoverFailedJobs() {
-    // Implement recovery logic
-  }
-
-  async restoreConsistency() {
-    // Implement consistency checks
-  }
-}
+```mermaid
+graph TD
+    A[Request] --> B{Cache?}
+    B -->|Yes| C[Return Cached]
+    B -->|No| D[Fetch & Process]
+    D --> E[Cache Result]
+    E --> F[Return Fresh]
 ```
+
+### B. Optimization Points
+
+- Cache frequently accessed data
+- Batch database operations
+- Use connection pooling
+- Implement retry strategies
+
+## 7. Monitoring and Maintenance
+
+### A. Observability
+
+```mermaid
+graph TD
+    A[Application] --> B[Metrics]
+    A --> C[Logs]
+    A --> D[Traces]
+    B --> E[Monitoring]
+    C --> E
+    D --> E
+```
+
+### B. Key Metrics
+
+- Job execution times
+- Error rates
+- Cache hit ratios
+- Database performance
+- API response times
