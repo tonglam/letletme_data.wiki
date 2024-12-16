@@ -39,17 +39,81 @@ graph LR
     D -->|TaskEither| E[Cache]
 ```
 
-### B. Data Dependencies
+### B. Data Dependencies and Processing Order
 
 ```mermaid
 graph TD
-    A[Teams] -->|Required for| B[Events]
-    B -->|Required for| C[Phases]
+    subgraph Data Dependencies
+        A[Teams] -->|Required for| B[Events]
+        B -->|Required for| C[Phases]
+    end
 
-    subgraph Processing Order
-        D[1. Teams] --> E[2. Events] --> F[3. Phases]
+    subgraph Processing Steps
+        D[1. Teams Processing] -->|Success| E[2. Events Processing]
+        E -->|Success| F[3. Phases Processing]
+
+        D -->|Contains| D1[Team Details]
+        D -->|Contains| D2[Team Stats]
+
+        E -->|Contains| E1[Event Schedule]
+        E -->|Contains| E2[Event Status]
+
+        F -->|Contains| F1[Phase Rules]
+        F -->|Contains| F2[Phase Timeline]
+    end
+
+    subgraph Validation Flow
+        V1[Team Validation] -->|Valid| V2[Event Validation]
+        V2 -->|Valid| V3[Phase Validation]
+
+        V1 -->|Invalid| R1[Team Recovery]
+        V2 -->|Invalid| R2[Event Recovery]
+        V3 -->|Invalid| R3[Phase Recovery]
     end
 ```
+
+#### Processing Requirements
+
+1. **Team Processing**
+
+   - Must complete successfully before events
+   - Includes team details and statistics
+   - Validates team existence and data integrity
+
+2. **Event Processing**
+
+   - Requires valid team data
+   - Links events to participating teams
+   - Validates event schedules and statuses
+
+3. **Phase Processing**
+   - Requires both team and event data
+   - Establishes phase rules and timelines
+   - Validates phase relationships
+
+#### Dependency Management
+
+```typescript
+type ProcessingResult<T> = TaskEither<ProcessingError, T>;
+
+interface ProcessingDependencies {
+  teams: ProcessingResult<Team[]>;
+  events: ProcessingResult<Event[]>;
+  phases: ProcessingResult<Phase[]>;
+}
+
+const processInOrder = pipe(
+  processTeams,
+  chain((teams) => processEvents(teams)),
+  chain((events) => processPhases(events)),
+);
+```
+
+#### Recovery Strategy
+
+- Each processing step has its own recovery mechanism
+- Failed dependencies block dependent processing
+- Partial success states are handled gracefully
 
 ## 3. Implementation Details
 
