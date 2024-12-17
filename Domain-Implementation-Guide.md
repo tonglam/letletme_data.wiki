@@ -463,3 +463,162 @@ export const handleDatabaseError = (error: unknown, operation: string): APIError
   });
 };
 ```
+
+## Modifying Domain Actions
+
+### Adding Repository Actions
+
+```mermaid
+graph TD
+    subgraph "Adding Repository Action"
+        A1[1. Update Interface] --> A2[2. Add Types]
+        A2 --> A3[3. Implement]
+        A3 --> A4[4. Add Tests]
+    end
+```
+
+1. **Update Repository Interface**
+
+```typescript
+export interface PhaseRepository {
+  // Existing actions...
+  findByEventRange(start: EventId, end: EventId): TE.TaskEither<APIError, PrismaPhase[]>;
+}
+```
+
+2. **Add Required Types**
+
+```typescript
+export type PhaseEventRange = {
+  readonly start: EventId;
+  readonly end: EventId;
+};
+```
+
+3. **Implement in Repository**
+
+```typescript
+export const phaseRepository: PhaseRepository = {
+  // Existing implementations...
+  findByEventRange: (start: EventId, end: EventId): TE.TaskEither<APIError, PrismaPhase[]> =>
+    pipe(
+      TE.tryCatch(
+        () =>
+          prisma.phase.findMany({
+            where: {
+              AND: [
+                { startEvent: { gte: start as number } },
+                { stopEvent: { lte: end as number } },
+              ],
+            },
+            orderBy: { startEvent: 'asc' },
+          }),
+        (error) => handleDatabaseError(error, 'findByEventRange'),
+      ),
+    ),
+};
+```
+
+### Adding Query Actions
+
+```mermaid
+graph TD
+    subgraph "Adding Query Action"
+        Q1[1. Define Function] --> Q2[2. Add Validation]
+        Q2 --> Q3[3. Add Logic]
+        Q3 --> Q4[4. Add Tests]
+    end
+```
+
+1. **Define Query Function**
+
+```typescript
+export const getPhasesInRange = (
+  repository: PhaseRepository,
+  start: number,
+  end: number,
+): TE.TaskEither<APIError, PrismaPhase[]> => // Implementation
+```
+
+2. **Add Input Validation**
+
+```typescript
+export const getPhasesInRange = (
+  repository: PhaseRepository,
+  start: number,
+  end: number,
+): TE.TaskEither<APIError, PrismaPhase[]> =>
+  pipe(
+    sequenceT(E.Apply)(validateEventId(start), validateEventId(end)),
+    E.mapLeft((message) => createValidationError({ message })),
+    TE.fromEither,
+    TE.chain(([validStart, validEnd]) => repository.findByEventRange(validStart, validEnd)),
+  );
+```
+
+### Removing Actions
+
+```mermaid
+graph TD
+    subgraph "Removal Steps"
+        R1[1. Check Dependencies] --> R2[2. Update Users]
+        R2 --> R3[3. Remove Code]
+        R3 --> R4[4. Update Tests]
+    end
+```
+
+#### Checklist for Removal
+
+1. **Check Dependencies**
+
+   - Search codebase for usage
+   - Identify affected modules
+   - Plan migration path
+
+2. **Update Dependent Code**
+
+   ```typescript
+   // Before: Using deprecated action
+   const phases = await repository.findByEventRange(start, end)();
+
+   // After: Using alternative
+   const phases = await pipe(
+     repository.findAll(),
+     TE.map((phases) =>
+       phases.filter((phase) => phase.startEvent >= start && phase.stopEvent <= end),
+     ),
+   )();
+   ```
+
+3. **Remove Implementation**
+   - Remove from repository implementation
+   - Remove from interface
+   - Remove unused types
+   - Update tests
+
+### Best Practices
+
+1. **Adding Actions**
+
+   - Update interface first
+   - Add proper types
+   - Include error handling
+   - Add validation
+   - Write tests
+   - Update docs
+
+2. **Removing Actions**
+
+   - Check dependencies
+   - Plan migration
+   - Remove code
+   - Clean up types
+   - Update tests
+   - Update docs
+
+3. **Modifying Actions**
+   - Consider compatibility
+   - Update interface
+   - Update implementation
+   - Update tests
+   - Document changes
