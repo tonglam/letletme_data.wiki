@@ -524,9 +524,9 @@ export const phaseRepository: PhaseRepository = {
 ```mermaid
 graph TD
     subgraph "Adding Query Action"
-        Q1[1. Define Function] --> Q2[2. Add Validation]
-        Q2 --> Q3[3. Add Logic]
-        Q3 --> Q4[4. Add Tests]
+        Q1[Define Function] --> Q2[Add Validation]
+        Q2 --> Q3[Add Logic]
+        Q3 --> Q4[Add Tests]
     end
 ```
 
@@ -561,9 +561,9 @@ export const getPhasesInRange = (
 ```mermaid
 graph TD
     subgraph "Removal Steps"
-        R1[1. Check Dependencies] --> R2[2. Update Users]
-        R2 --> R3[3. Remove Code]
-        R3 --> R4[4. Update Tests]
+        R1[Check Dependencies] --> R2[Update Users]
+        R2 --> R3[Remove Code]
+        R3 --> R4[Update Tests]
     end
 ```
 
