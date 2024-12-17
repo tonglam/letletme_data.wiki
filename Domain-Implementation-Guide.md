@@ -471,9 +471,9 @@ export const handleDatabaseError = (error: unknown, operation: string): APIError
 ```mermaid
 graph TD
     subgraph "Adding Repository Action"
-        A1[1. Update Interface] --> A2[2. Add Types]
-        A2 --> A3[3. Implement]
-        A3 --> A4[4. Add Tests]
+        A1[Update Interface] --> A2[Add Types]
+        A2 --> A3[Implement]
+        A3 --> A4[Add Tests]
     end
 ```
 
