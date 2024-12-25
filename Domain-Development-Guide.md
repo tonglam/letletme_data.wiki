@@ -98,12 +98,12 @@ src/domains/[domain-name]/
 ```mermaid
 graph TD
     subgraph "Domain Implementation Steps"
-        A[1. Define Types] --> B[2. Create Repository]
-        B --> C[3. Implement Operations]
-        C --> D[4. Create Service]
-        D --> E[5. Define Routes]
-        E --> F[6. Add Jobs]
-        F --> G[7. Write Tests]
+        A[Define Types] --> B[Create Repository]
+        B --> C[Implement Operations]
+        C --> D[Create Service]
+        D --> E[Define Routes]
+        E --> F[Add Jobs]
+        F --> G[Write Tests]
     end
 ```
 
