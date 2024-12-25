@@ -97,7 +97,7 @@ src/domains/[domain-name]/
 
 ```mermaid
 graph TD
-    subgraph "Domain Implementation Steps"
+    subgraph "Implementation Steps"
         A[Define Types] --> B[Create Repository]
         B --> C[Implement Operations]
         C --> D[Create Service]
