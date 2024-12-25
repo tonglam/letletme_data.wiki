@@ -229,9 +229,161 @@ private handleTeamUpdate = (id?: number, options?: JobOptions): TE.TaskEither<Er
   );
 ```
 
-## 5. Testing Implementation
+## 5. Implementation Review
 
-### 5.1 Unit Tests
+### 5.1 File-by-File Comparison
+
+Compare your implementation with the reference domain (e.g., phases) to ensure consistency:
+
+```typescript
+// 1. Type Definitions
+// teams.type.ts vs phases.type.ts
+├── types/
+    ├── teams.type.ts
+    └── phases.type.ts
+
+    Check:
+    - Branded types consistency
+    - Schema definitions
+    - Type transformers
+    - Repository interfaces
+    - Error handling patterns
+
+// 2. Service Layer
+// teams/service.ts vs phases/service.ts
+├── services/
+    ├── teams/
+    │   └── service.ts
+    └── phases/
+        └── service.ts
+
+    Check:
+    - Service interface consistency
+    - Error handling patterns
+    - Dependency injection
+    - TaskEither usage
+    - Type transformations
+
+// 3. Workflow Layer
+// teams/workflow.ts vs phases/workflow.ts
+├── services/
+    ├── teams/
+    │   └── workflow.ts
+    └── phases/
+        └── workflow.ts
+
+    Check:
+    - High-level operations
+    - Validation patterns
+    - Error handling
+    - Business logic separation
+
+// 4. Cache Layer
+// teams/cache.ts vs phases/cache.ts
+├── services/
+    ├── teams/
+    │   └── cache.ts
+    └── phases/
+        └── cache.ts
+
+    Check:
+    - Cache interface consistency
+    - Initialization patterns
+    - Error handling
+    - Key management
+```
+
+### 5.2 Review Checklist
+
+1. **Type Safety**
+
+   - [ ] All IDs use branded types
+   - [ ] No `any` types used
+   - [ ] Proper type transformers
+   - [ ] Consistent error types
+
+2. **Error Handling**
+
+   - [ ] TaskEither used consistently
+   - [ ] Error messages are descriptive
+   - [ ] Error types are consistent
+   - [ ] Validation errors properly handled
+
+3. **Functional Programming**
+
+   - [ ] Pure functions separated
+   - [ ] pipe used for composition
+   - [ ] Side effects isolated
+   - [ ] Immutable data structures
+
+4. **Code Organization**
+   - [ ] Types centralized
+   - [ ] Clear layer separation
+   - [ ] Consistent naming
+   - [ ] Proper exports
+
+### 5.3 Common Differences to Address
+
+1. **Type Definitions**
+
+   ```typescript
+   // Example: Different error handling patterns
+   // phases.type.ts
+   export type PhaseError = APIError & {
+     code: 'VALIDATION_ERROR' | 'NOT_FOUND';
+   };
+
+   // teams.type.ts should follow:
+   export type TeamError = APIError & {
+     code: 'VALIDATION_ERROR' | 'NOT_FOUND';
+   };
+   ```
+
+2. **Service Implementation**
+
+   ```typescript
+   // Example: Different validation patterns
+   // phases/service.ts
+   const validatePhase = (phase: Phase): TE.TaskEither<APIError, Phase> =>
+     pipe(
+       TE.fromPredicate(
+         () => phase.startEvent <= phase.stopEvent,
+         () => createValidationError('Invalid phase boundaries'),
+       ),
+     );
+
+   // teams/service.ts should follow similar pattern:
+   const validateTeam = (team: Team): TE.TaskEither<APIError, Team> =>
+     pipe(
+       TE.fromPredicate(
+         () => team.id > 0,
+         () => createValidationError('Invalid team ID'),
+       ),
+     );
+   ```
+
+### 5.4 Review Action Items
+
+1. **Consistency Fixes**
+
+   - Document any inconsistencies found
+   - Create tasks for alignment
+   - Prioritize critical differences
+
+2. **Pattern Alignment**
+
+   - Identify better patterns
+   - Plan refactoring if needed
+   - Document decisions
+
+3. **Documentation Updates**
+   - Update comments if needed
+   - Add missing type documentation
+   - Clarify complex logic
+
+## 6. Testing Implementation
+
+### 6.1 Unit Tests
 
 ```typescript
 // __tests__/unit/services/teams/service.test.ts
@@ -260,7 +412,7 @@ describe('TeamService', () => {
 });
 ```
 
-### 5.2 Integration Tests
+### 6.2 Integration Tests
 
 ```typescript
 // __tests__/integration/services/teams/workflow.test.ts
@@ -274,62 +426,62 @@ describe('TeamWorkflow', () => {
 });
 ```
 
-## 6. Best Practices
+## 7. Best Practices
 
-### 6.1 Type Safety
+### 7.1 Type Safety
 
 - Use branded types for domain IDs
 - Centralize type transformations
 - Use zod schemas for validation
 - Use const assertions
 
-### 6.2 Error Handling
+### 7.2 Error Handling
 
 - Use TaskEither for async operations
 - Provide descriptive messages
 - Transform errors at boundaries
 - Use validation errors
 
-### 6.3 Functional Programming
+### 7.3 Functional Programming
 
 - Use pipe for composition
 - Keep transformations pure
 - Separate effects
 - Use TaskEither
 
-### 6.4 Code Organization
+### 7.4 Code Organization
 
 - Centralize types
 - Separate workflows
 - Use dependency injection
 - Follow naming patterns
 
-## 7. Anti-patterns to Avoid
+## 8. Anti-patterns to Avoid
 
-### 7.1 Domain Layer
+### 8.1 Domain Layer
 
 - Don't mix concerns
 - Don't bypass validation
 - Don't duplicate types
 - Don't expose internals
 
-### 7.2 Service Layer
+### 8.2 Service Layer
 
 - Don't mix business logic
 - Don't bypass error handling
 - Don't hardcode dependencies
 - Don't ignore validation
 
-### 7.3 Job Layer
+### 8.3 Job Layer
 
 - Don't mix processing logic
 - Don't ignore retries
 - Don't bypass schedulers
 - Don't hardcode operations
 
-## 8. Application Operations
+## 9. Application Operations
 
-### 8.1 Development Setup
+### 9.1 Development Setup
 
 ```bash
 # Install dependencies
@@ -342,7 +494,7 @@ cp .env.example .env
 npm run prisma:migrate
 ```
 
-### 8.2 Testing
+### 9.2 Testing
 
 ```bash
 # Run unit tests
@@ -355,7 +507,7 @@ npm run test:integration
 npm run test
 ```
 
-### 8.3 Deployment
+### 9.3 Deployment
 
 ```bash
 # Build application
