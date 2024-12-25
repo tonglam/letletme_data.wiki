@@ -1,426 +1,366 @@
-This guide provides a comprehensive overview of implementing new domains in the system, using the Events domain as a reference implementation. Follow these patterns and practices to ensure consistency across all domain implementations.
+This guide outlines the process of implementing a new domain in the application, using the `teams` domain as a reference implementation.
 
-## Domain Structure
+## 1. Domain Structure
 
-### Directory Layout
+### 1.1 Directory Structure
 
 ```
 src/
-├── domains/[domain-name]/
-│   ├── index.ts          # Public exports
-│   ├── operations.ts     # Domain operations and business logic
-│   ├── repository.ts     # Data access layer
-│   ├── routes.ts         # API route handlers
-│   ├── queries.ts        # Database queries
-│   └── cache/           # Cache operations
-│       ├── index.ts
-│       ├── keys.ts
-│       └── operations.ts
-├── services/[domain-name]/
-│   ├── index.ts         # Service exports
-│   ├── service.ts       # Main service implementation
-│   ├── workflow.ts      # Complex operation flows
-│   ├── types.ts         # Service-specific types
-│   └── cache.ts         # Service-level caching
-└── types/
-    └── [domain].type.ts # Domain-wide type definitions
+├── types/
+│   ├── teams.type.ts      # Domain types and transformers
+│   └── [domain].type.ts   # Each domain has its own type file
+├── domains/
+│   └── [domain]/
+│       ├── index.ts       # Domain exports
+│       ├── routes.ts      # HTTP routes
+│       ├── operations.ts  # Domain operations
+│       ├── repository.ts  # Data access layer
+│       └── cache/
+│           ├── cache.ts        # Cache operations
+│           └── invalidation.ts # Cache invalidation
+└── services/
+    └── [domain]/
+        ├── index.ts    # Service exports
+        ├── types.ts    # Service types
+        ├── service.ts  # Core implementation
+        ├── workflow.ts # Business workflows
+        └── cache.ts    # Cache initialization
 ```
 
-### Implementation Flow
+### 1.2 Layer Responsibilities
 
-```mermaid
-graph TD
-    A[Define Types] --> B[Create Repository]
-    B --> C[Implement Operations]
-    C --> D[Create Service]
-    D --> E[Define Routes]
-    E --> F[Add Jobs]
-    F --> G[Write Tests]
-```
+- **Types**: Domain models, transformers, and validations
+- **Domain**: Core business logic and data access
+- **Service**: Business workflows and orchestration
+- **Cache**: Data caching and invalidation
+- **Repository**: Data persistence and retrieval
 
-## Type System
+## 2. Domain Implementation
 
-### 1. Type Hierarchy
+### 2.1 Type Definitions
 
 ```typescript
-// 1. Branded Types
-declare const DomainIdBrand: unique symbol;
-export type DomainId = number & { readonly _brand: typeof DomainIdBrand };
+// types/[domain].type.ts
 
-// 2. API Response Types (snake_case)
-export type ApiResponse = z.infer<typeof ApiResponseSchema>;
+// Branded type for ID
+declare const TeamIdBrand: unique symbol;
+export type TeamId = number & { readonly _brand: typeof TeamIdBrand };
 
-// 3. Domain Types (camelCase)
-export interface DomainEntity {
-  readonly id: DomainId;
-  // ... domain properties
-}
+// Response schema (snake_case)
+const TeamResponseSchema = z.object({
+  id: z.number(),
+  short_name: z.string(),
+  // ... other fields
+});
 
-// 4. Persistence Types
-export interface PrismaEntity {
-  // ... database properties
+// Domain model (camelCase)
+export interface Team {
+  readonly id: TeamId;
+  readonly shortName: string;
+  // ... other fields
 }
 ```
 
-### 2. Schema Validation
+### 2.2 Type Transformers
 
 ```typescript
-// 1. API Schema
-const ApiResponseSchema = z.object({
-  id: z.number(),
-  field_name: z.string(),
-  // ... external API fields
-});
+// types/[domain].type.ts
 
-// 2. Domain Schema
-const DomainSchema = z.object({
-  id: z.number(),
-  fieldName: z.string(),
-  // ... domain fields
-});
-
-// 3. Transformers
-export const toDomainEntity = (raw: ApiResponse): Either<string, DomainEntity> => {
+export const toDomainTeam = (raw: TeamResponse): Either<string, Team> => {
   try {
-    const parsed = DomainSchema.safeParse({
-      id: raw.id,
-      fieldName: raw.field_name,
-      // ... transform fields
-    });
-
-    if (!parsed.success) {
-      return left(`Invalid domain model: ${parsed.error.message}`);
+    if (!isTeamId(raw.id)) {
+      return left(`Invalid team ID: ${raw.id}`);
     }
-
-    return right({
-      ...parsed.data,
-      id: parsed.data.id as DomainId,
-    });
+    // ... transformation logic
   } catch (error) {
-    return left(`Transform error: ${error instanceof Error ? error.message : String(error)}`);
+    return left(`Failed to transform team data: ${error}`);
   }
 };
 ```
 
-### 3. Type Guards
+### 2.3 Repository Layer
 
 ```typescript
-export const isDomainId = (id: unknown): id is DomainId =>
-  typeof id === 'number' && id > 0 && Number.isInteger(id);
+// domains/[domain]/repository.ts
 
-export const validateDomainId = (id: number): Either<string, DomainId> =>
-  isDomainId(id) ? right(id as DomainId) : left(`Invalid ID: ${id}`);
-
-export const isValidEntity = (entity: DomainEntity): boolean =>
-  isDomainId(entity.id) && typeof entity.fieldName === 'string' && entity.fieldName.length > 0;
+export interface TeamRepository {
+  prisma: PrismaClient;
+  save: (team: PrismaTeamCreate) => TE.TaskEither<APIError, PrismaTeam>;
+  findById: (id: TeamId) => TE.TaskEither<APIError, PrismaTeam | null>;
+  findAll: () => TE.TaskEither<APIError, PrismaTeam[]>;
+}
 ```
 
-## Domain Layer
-
-### 1. Repository Implementation
+### 2.4 Cache Layer
 
 ```typescript
-export const repository: DomainRepository = {
-  prisma,
+// domains/[domain]/cache/cache.ts
 
-  findById: (id: DomainId): TE.TaskEither<APIError, PrismaEntity | null> =>
-    pipe(
-      TE.tryCatch(
-        () => prisma.domain.findUnique({ where: { id: Number(id) } }),
-        (error) => createRepositoryError(error),
-      ),
-    ),
+export interface TeamCache {
+  getAll: () => TE.TaskEither<CacheError, readonly Team[]>;
+  getOne: (id: TeamId) => TE.TaskEither<CacheError, Team | null>;
+  setAll: (teams: readonly Team[]) => TE.TaskEither<CacheError, void>;
+  setOne: (team: Team) => TE.TaskEither<CacheError, void>;
+}
+```
 
-  save: (data: PrismaEntityCreate): TE.TaskEither<APIError, PrismaEntity> =>
-    pipe(
-      TE.tryCatch(
-        () => prisma.domain.create({ data }),
-        (error) => createRepositoryError(error),
-      ),
-    ),
+## 3. Service Implementation
 
-  // ... other repository methods
+### 3.1 Service Types
+
+```typescript
+// services/[domain]/types.ts
+
+export interface TeamService {
+  syncTeams: () => TE.TaskEither<APIError, readonly Team[]>;
+  getTeams: () => TE.TaskEither<APIError, readonly Team[]>;
+  getTeam: (id: TeamId) => TE.TaskEither<APIError, Team | null>;
+}
+
+export type TeamServiceDependencies = {
+  bootstrapApi: BootstrapApi;
+  teamCache?: TeamCache;
+  teamRepository: TeamRepository;
 };
 ```
 
-### 2. Domain Operations
+### 3.2 Service Implementation
 
 ```typescript
-export const saveDomain = (domain: DomainEntity): TE.TaskEither<APIError, DomainEntity> =>
-  pipe(
-    toPrismaEntityWithError(domain),
-    TE.fromEither,
-    TE.chain((prismaEntity) =>
-      pipe(
-        repository.save({ ...prismaEntity, id: Number(domain.id) }),
-        TE.chain((saved) => pipe(toDomainEntityWithError(saved), TE.fromEither)),
-      ),
-    ),
-  );
-```
+// services/[domain]/service.ts
 
-### 3. Routes
-
-```typescript
-export const router = Router();
-
-router.get('/', async (req, res) => {
-  const result = await pipe(
-    service.getAll(),
-    TE.map((data) => ({ status: 'success', data })),
-    TE.mapLeft((error) => ({ status: 'error', error: error.message })),
-  )();
-
-  if (E.isLeft(result)) {
-    res.status(400).json(result.left);
-    return;
-  }
-
-  res.json(result.right);
-});
-```
-
-## Service Layer
-
-### 1. Service Implementation
-
-```typescript
-export class DomainService {
-  constructor(
-    private readonly api: DomainApi,
-    private readonly operations: DomainOperations,
-  ) {}
-
-  getAll = (): TE.TaskEither<APIError, DomainEntity[]> =>
+export const createTeamServiceImpl = ({
+  bootstrapApi,
+  teamCache,
+  teamRepository,
+}: TeamServiceDependencies): TeamService => {
+  const syncTeams = () =>
     pipe(
-      TE.tryCatch(
-        () => this.api.fetchAll(),
-        (error) => createApiError(error),
-      ),
-      TE.chain((response) =>
+      fetchBootstrapTeams(bootstrapApi),
+      TE.mapLeft((error) => createError('Bootstrap data fetch failed', error)),
+      TE.chain((teams) =>
         pipe(
-          response.map(toDomainEntity),
-          TE.traverseArray((entity) => this.operations.save(entity)),
+          teams,
+          TE.traverseArray((team) =>
+            pipe(
+              toDomainTeam(team),
+              TE.fromEither,
+              TE.mapLeft((error) => createError('Failed to transform team', error)),
+            ),
+          ),
         ),
       ),
     );
+
+  return { syncTeams, getTeams, getTeam };
+};
+```
+
+### 3.3 Workflow Implementation
+
+```typescript
+// services/[domain]/workflow.ts
+
+export const teamWorkflows = (teamService: TeamService) => {
+  const syncAndVerifyTeams = (): TE.TaskEither<APIError, readonly Team[]> =>
+    pipe(
+      teamService.syncTeams(),
+      TE.mapLeft((error) => ({
+        ...error,
+        message: `Team sync failed: ${error.message}`,
+      })),
+      TE.chain(() =>
+        pipe(
+          teamService.getTeams(),
+          TE.chain((teams) =>
+            teams.length > 0
+              ? TE.right(teams)
+              : TE.left(createValidationError({ message: 'No teams found after sync' })),
+          ),
+        ),
+      ),
+    );
+
+  return { syncAndVerifyTeams } as const;
+};
+```
+
+## 4. Job Implementation
+
+### 4.1 Job Service
+
+```typescript
+// services/queue/meta/[domain].job.ts
+
+export class TeamJobService {
+  constructor(
+    private readonly metaQueue: MetaQueueService,
+    private readonly teamRepo: TeamRepository,
+  ) {}
+
+  processTeamJob = (job: Job<MetaJobData>): TE.TaskEither<Error, void> => {
+    const { operation, id, options } = job.data.data;
+    switch (operation) {
+      case JobOperation.UPDATE:
+        return this.handleTeamUpdate(id, options);
+      case JobOperation.SYNC:
+        return this.handleTeamSync(options);
+      default:
+        return TE.left(createQueueProcessingError({ message: `Unknown operation: ${operation}` }));
+    }
+  };
 }
 ```
 
-### 2. Workflow Implementation
+### 4.2 Job Operations
 
 ```typescript
-export const complexWorkflow = (params: WorkflowParams): TE.TaskEither<APIError, WorkflowResult> =>
+private handleTeamUpdate = (id?: number, options?: JobOptions): TE.TaskEither<Error, void> =>
   pipe(
-    validateParams(params),
-    TE.fromEither,
-    TE.chain(fetchDependencies),
-    TE.chain(processData),
-    TE.chain(saveResults),
+    TE.fromEither(
+      E.fromNullable(new Error('Team ID is required'))(id),
+    ),
+    TE.chain((teamId) =>
+      pipe(
+        this.teamRepo.findById(teamId as TeamId),
+        TE.mapLeft((e: APIError) => new Error(e.message)),
+      ),
+    ),
   );
 ```
 
-## Job Processing
+## 5. Testing Implementation
 
-### 1. Job Types
-
-```typescript
-export enum JobOperation {
-  UPDATE = 'update',
-  SYNC = 'sync',
-  DELETE = 'delete',
-}
-
-export interface DomainJobData extends BaseJobData {
-  operation: JobOperation;
-  id?: number;
-  options?: JobOptions;
-}
-```
-
-### 2. Job Service
+### 5.1 Unit Tests
 
 ```typescript
-export class DomainJobService {
-  constructor(
-    private readonly queue: QueueService,
-    private readonly repository: DomainRepository,
-  ) {}
+// __tests__/unit/services/teams/service.test.ts
 
-  processDomainJob = (job: Job<DomainJobData>): TE.TaskEither<Error, void> => {
-    const { operation, id, options } = job.data;
+describe('TeamService', () => {
+  describe('syncTeams', () => {
+    it('should sync teams successfully', async () => {
+      // Arrange
+      const mockTeams = [
+        /* test data */
+      ];
+      const mockDeps = {
+        /* mock dependencies */
+      };
 
-    switch (operation) {
-      case JobOperation.UPDATE:
-        return this.handleUpdate(id, options);
-      case JobOperation.SYNC:
-        return this.handleSync(options);
-      case JobOperation.DELETE:
-        return this.handleDelete(id);
-      default:
-        return TE.left(createQueueError(`Unknown operation: ${operation}`));
-    }
-  };
+      // Act
+      const result = await pipe(
+        createTeamServiceImpl(mockDeps).syncTeams(),
+        TE.getOrElse(() => Promise.reject('Failed')),
+      )();
 
-  scheduleDomainUpdate = (
-    id: number,
-    options?: JobOptions,
-  ): TE.TaskEither<Error, Job<DomainJobData>> =>
-    this.queue.addJob({
-      data: {
-        operation: JobOperation.UPDATE,
-        id,
-        options,
-      },
+      // Assert
+      expect(result).toEqual(mockTeams);
     });
-}
-```
-
-## Cache Implementation
-
-### 1. Cache Keys
-
-```typescript
-// cache/keys.ts
-export const CacheKeys = {
-  entity: (id: string) => `domain:${id}`,
-  list: () => 'domain:list',
-  meta: (key: string) => `domain:meta:${key}`,
-} as const;
-```
-
-### 2. Cache Operations
-
-```typescript
-// cache/operations.ts
-export const cacheOperations = {
-  get: <T>(key: string): TE.TaskEither<CacheError, T | null> =>
-    pipe(
-      TE.tryCatch(
-        () => cache.get(key),
-        (error) => createCacheError(error),
-      ),
-    ),
-
-  set: <T>(key: string, value: T, ttl?: number): TE.TaskEither<CacheError, void> =>
-    pipe(
-      TE.tryCatch(
-        () => cache.set(key, value, ttl),
-        (error) => createCacheError(error),
-      ),
-    ),
-
-  invalidate: (pattern: string): TE.TaskEither<CacheError, void> =>
-    pipe(
-      TE.tryCatch(
-        () => cache.del(pattern),
-        (error) => createCacheError(error),
-      ),
-    ),
-};
-```
-
-### 3. Repository Cache Integration
-
-```typescript
-export const repository = {
-  findById: (id: DomainId): TE.TaskEither<APIError, Entity | null> =>
-    pipe(
-      cacheOperations.get<Entity>(CacheKeys.entity(String(id))),
-      TE.chain((cached) =>
-        cached
-          ? TE.right(cached)
-          : pipe(
-              findInDb(id),
-              TE.chain((entity) =>
-                entity
-                  ? pipe(
-                      cacheOperations.set(CacheKeys.entity(String(id)), entity, CACHE_TTL),
-                      TE.map(() => entity),
-                    )
-                  : TE.right(null),
-              ),
-            ),
-      ),
-    ),
-};
-```
-
-## Testing Strategy
-
-### 1. Unit Tests
-
-```typescript
-describe('Domain Operations', () => {
-  it('should transform API response to domain entity', () => {
-    const apiResponse = { id: 1, field_name: 'test' };
-    const result = toDomainEntity(apiResponse);
-
-    expect(E.isRight(result)).toBe(true);
-    if (E.isRight(result)) {
-      expect(result.right).toEqual({
-        id: 1 as DomainId,
-        fieldName: 'test',
-      });
-    }
   });
 });
 ```
 
-### 2. Integration Tests
+### 5.2 Integration Tests
 
 ```typescript
-describe('Domain Repository', () => {
-  beforeEach(async () => {
-    await prisma.domain.deleteMany();
-  });
+// __tests__/integration/services/teams/workflow.test.ts
 
-  it('should save and retrieve entity', async () => {
-    const entity = createTestEntity();
-    const saved = await pipe(
-      repository.save(entity),
-      TE.chain((saved) => repository.findById(saved.id)),
-    )();
-
-    expect(E.isRight(saved)).toBe(true);
-    if (E.isRight(saved)) {
-      expect(saved.right).toMatchObject(entity);
-    }
+describe('TeamWorkflow', () => {
+  describe('syncAndVerifyTeams', () => {
+    it('should sync and verify teams', async () => {
+      // Test with real dependencies
+    });
   });
 });
 ```
 
-## Best Practices Summary
+## 6. Best Practices
 
-1. **Type Safety**
+### 6.1 Type Safety
 
-   - Use branded types for domain identifiers
-   - Implement comprehensive validation
-   - Maintain strict type boundaries
+- Use branded types for domain IDs
+- Centralize type transformations
+- Use zod schemas for validation
+- Use const assertions
 
-2. **Functional Programming**
+### 6.2 Error Handling
 
-   - Use `fp-ts` for error handling
-   - Leverage `pipe` for composition
-   - Implement pure functions
+- Use TaskEither for async operations
+- Provide descriptive messages
+- Transform errors at boundaries
+- Use validation errors
 
-3. **Error Handling**
+### 6.3 Functional Programming
 
-   - Create domain-specific errors
-   - Use `TaskEither` for async operations
-   - Implement proper error boundaries
+- Use pipe for composition
+- Keep transformations pure
+- Separate effects
+- Use TaskEither
 
-4. **Cache Strategy**
+### 6.4 Code Organization
 
-   - Implement TTL based on data volatility
-   - Use atomic operations
-   - Handle invalidation patterns
+- Centralize types
+- Separate workflows
+- Use dependency injection
+- Follow naming patterns
 
-5. **Testing**
-   - Write comprehensive unit tests
-   - Implement integration tests
-   - Use test factories and helpers
+## 7. Anti-patterns to Avoid
 
-## Conclusion
+### 7.1 Domain Layer
 
-This guide provides a template for implementing new domains while maintaining consistency with the system's architectural principles and best practices. Use the Events domain implementation as a reference when implementing new domains.
+- Don't mix concerns
+- Don't bypass validation
+- Don't duplicate types
+- Don't expose internals
+
+### 7.2 Service Layer
+
+- Don't mix business logic
+- Don't bypass error handling
+- Don't hardcode dependencies
+- Don't ignore validation
+
+### 7.3 Job Layer
+
+- Don't mix processing logic
+- Don't ignore retries
+- Don't bypass schedulers
+- Don't hardcode operations
+
+## 8. Application Operations
+
+### 8.1 Development Setup
+
+```bash
+# Install dependencies
+npm install
+
+# Setup environment
+cp .env.example .env
+
+# Database setup
+npm run prisma:migrate
+```
+
+### 8.2 Testing
+
+```bash
+# Run unit tests
+npm run test:unit
+
+# Run integration tests
+npm run test:integration
+
+# Run all tests
+npm run test
+```
+
+### 8.3 Deployment
+
+```bash
+# Build application
+npm run build
+
+# Start production
+npm start
+```
