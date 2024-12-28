@@ -1,32 +1,3 @@
-## Table of Contents
-
-- [Domain Cache Design](#domain-cache-design)
-  - [Table of Contents](#table-of-contents)
-  - [Overview](#overview)
-  - [Core Principles](#core-principles)
-  - [Architecture](#architecture)
-    - [Structure](#structure)
-    - [Flow](#flow)
-    - [Layer Responsibilities](#layer-responsibilities)
-      - [1. Service Layer](#1-service-layer)
-    - [Implementation](#implementation)
-      - [1. Cache Patterns](#1-cache-patterns)
-      - [2. Domain Cache Interface](#2-domain-cache-interface)
-      - [3. Domain Operations](#3-domain-operations)
-    - [Common Domain Utilities](#common-domain-utilities)
-      - [1. Cache Utilities](#1-cache-utilities)
-      - [2. Operation Utilities](#2-operation-utilities)
-    - [Domain Implementation Using Utilities](#domain-implementation-using-utilities)
-  - [Best Practices](#best-practices)
-  - [Example Usage](#example-usage)
-    - [Service Layer Structure](#service-layer-structure)
-    - [Type Organization](#type-organization)
-    - [1. Base Service Types](#1-base-service-types)
-    - [2. Error Type Hierarchy](#2-error-type-hierarchy)
-    - [3. Service Implementation Pattern](#3-service-implementation-pattern)
-    - [4. Service Utilities](#4-service-utilities)
-    - [Benefits](#benefits)
-
 ## Overview
 
 This document outlines our domain-centric caching strategy, which follows DDD principles while maintaining simplicity and reusability across domains.
