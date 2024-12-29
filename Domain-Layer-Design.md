@@ -9,18 +9,19 @@ graph TD
     A[API Layer] --> B[Domain Layer]
     B --> C[Infrastructure Layer]
     B --> D[Repository Layer]
-    D --> E[Database]
-    C --> F[Cache]
+    B --> E[Cache Layer]
+    D --> F[Database]
+    E --> G[Cache]
 
     subgraph Domain Layer
-        G[Domain Operations]
-        H[Domain Types]
-        I[Domain Logic]
-        J[Domain Events]
+        H[Domain Operations]
+        I[Domain Types]
+        J[Domain Logic]
+        K[Domain Events]
 
-        G --> H
-        G --> I
-        I --> J
+        H --> I
+        H --> J
+        J --> K
     end
 ```
 
@@ -30,18 +31,19 @@ graph TD
 graph LR
     A[Domain Operations] --> B[Cache Layer]
     A --> C[Repository Layer]
-    B --> D[Redis Cache]
-    C --> E[Database]
+    A --> D[Infrastructure Layer]
+    B --> E[Cache Store]
+    C --> F[Database]
 
     subgraph Domain Core
-        F[Domain Types]
-        G[Business Rules]
-        H[Value Objects]
-        I[Domain Events]
+        G[Domain Types]
+        H[Business Rules]
+        I[Value Objects]
+        J[Domain Events]
 
-        F --> G
         G --> H
         H --> I
+        I --> J
     end
 ```
 
