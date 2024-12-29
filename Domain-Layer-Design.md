@@ -7,6 +7,7 @@ The domain layer is the core of our application, implementing business logic usi
 ```mermaid
 graph TD
     A[API Layer] --> B[Domain Layer]
+    B --> C[Infrastructure Layer]
     B --> D[Repository Layer]
     B --> E[Cache Layer]
     D --> F[Database]
